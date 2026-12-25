@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"transportir-log/internal/api"
+	"transportir-log/internal/auth"
+	"transportir-log/internal/backup"
+	"transportir-log/internal/db"
+)
+
+func setupTestServer(t *testing.T) (http.Handler, *db.Store, *backup.Manager, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	store, err := db.Open(filepath.Join(tmp, "data", "transportir.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	authMgr := auth.NewManager(time.Hour)
+	backupMgr := backup.NewManager(store, filepath.Join(tmp, "backups"))
+	staticFS, err := fs.Sub(embeddedFiles, "web/static")
+	if err != nil {
+		t.Fatalf("static fs: %v", err)
+	}
+	srv := api.NewServer(store, authMgr, backupMgr, staticFS)
+	return srv.Handler(), store, backupMgr, tmp
+}
+
+func doJSON(t *testing.T, h http.Handler, method, path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func loginAs(t *testing.T, h http.Handler, user, pass string) *http.Cookie {
+	t.Helper()
+	rr := doJSON(t, h, "POST", "/api/login", map[string]string{
+		"username": user,
+		"password": pass,
+	}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login %s failed: %d %s", user, rr.Code, rr.Body.String())
+	}
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == "transportir_session" {
+			return c
+		}
+	}
+	t.Fatalf("missing session cookie")
+	return nil
+}
+
+func TestFullWorkflow(t *testing.T) {
+	h, _, backupMgr, _ := setupTestServer(t)
+
+	adminCookie := loginAs(t, h, "admin", "admin123")
+	opCookie := loginAs(t, h, "operator", "operator123")
+
+	// 1. Operator cannot create blocklist (RBAC)
+	rr := doJSON(t, h, "POST", "/api/blocklist", map[string]any{
+		"full_name": "Test Forbidden", "category": "Lainnya", "reason": "Test",
+	}, opCookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for operator creating blocklist, got %d", rr.Code)
+	}
+
+	// 2. Check blocklist detects seeded blocked person (Rudi Hartono) by exact NIK & normalized plate
+	rr = doJSON(t, h, "POST", "/api/blocklist/check", map[string]string{
+		"full_name": "Rudi", "id_number": "3201019901850099", "plate_number": "b 9999 zzz",
+	}, opCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("blocklist check failed: %d", rr.Code)
+	}
+	var checkRes struct {
+		Blocked  bool `json:"blocked"`
+		HasExact bool `json:"has_exact"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &checkRes)
+	if !checkRes.Blocked || !checkRes.HasExact {
+		t.Fatalf("expected exact blocklist hit, got %+v", checkRes)
+	}
+
+	// 3. Check-in with ALLOW must be rejected with 409
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name": "PT Test",
+		"driver_name":      "Rudi Hartono",
+		"driver_id_number": "3201019901850099",
+		"plate_number":     "B9999ZZZ",
+		"action":           "ALLOW",
+	}, opCookie)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on ALLOW for blocked person, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 4. Check-in with DENY records DENIED_BLOCKED
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name": "PT Test",
+		"driver_name":      "Rudi Hartono",
+		"driver_id_number": "3201019901850099",
+		"plate_number":     "B9999ZZZ",
+		"action":           "DENY",
+	}, opCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on DENY, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. Override with wrong password fails
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name":  "PT Test",
+		"driver_name":       "Rudi Hartono",
+		"driver_id_number":  "3201019901850099",
+		"plate_number":      "B9999ZZZ",
+		"action":            "OVERRIDE",
+		"override_username": "admin",
+		"override_password": "wrong",
+		"override_reason":   "Izin darurat",
+	}, opCookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on bad override password, got %d", rr.Code)
+	}
+
+	// 6. Override with valid Admin password succeeds
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name":  "PT Test",
+		"driver_name":       "Rudi Hartono",
+		"driver_id_number":  "3201019901850099",
+		"plate_number":      "B9999ZZZ",
+		"action":            "OVERRIDE",
+		"override_username": "admin",
+		"override_password": "admin123",
+		"override_reason":   "Izin khusus manajer",
+	}, opCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on valid override, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 7. Backup & Restore
+	info, err := backupMgr.RunBackup("MANUAL")
+	if err != nil {
+		t.Fatalf("manual backup failed: %v", err)
+	}
+	if _, err := os.Stat(info.Path); err != nil {
+		t.Fatalf("backup file missing: %v", err)
+	}
+	if err := backupMgr.RestoreFromFile(info.Path); err != nil {
+		t.Fatalf("restore failed: %v", err)
+	}
+
+	// 8. Admin can export CSV with UTF-8 BOM
+	rr = doJSON(t, h, "GET", "/api/logs/export/csv", nil, adminCookie)
+	if rr.Code != http.StatusOK || !bytes.HasPrefix(rr.Body.Bytes(), []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected CSV with UTF-8 BOM, got status %d", rr.Code)
+	}
+
+	// 9. Dashboard stats reflect denied & override
+	rr = doJSON(t, h, "GET", "/api/dashboard", nil, opCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("dashboard failed: %d", rr.Code)
+	}
+	var dash struct {
+		Stats map[string]int `json:"stats"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &dash)
+	if dash.Stats["denied_today"] < 1 || dash.Stats["override_today"] < 1 {
+		t.Fatalf("unexpected dashboard stats: %+v", dash.Stats)
+	}
+}

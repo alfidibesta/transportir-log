@@ -1,0 +1,1368 @@
+package api
+
+import (
+	"database/sql"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"transportir-log/internal/auth"
+	"transportir-log/internal/backup"
+	"transportir-log/internal/db"
+)
+
+const sessionCookieName = "transportir_session"
+
+type Server struct {
+	store     *db.Store
+	authMgr   *auth.Manager
+	backupMgr *backup.Manager
+	staticFS  fs.FS
+	mux       *http.ServeMux
+}
+
+func NewServer(store *db.Store, authMgr *auth.Manager, backupMgr *backup.Manager, staticFS fs.FS) *Server {
+	s := &Server{
+		store:     store,
+		authMgr:   authMgr,
+		backupMgr: backupMgr,
+		staticFS:  staticFS,
+		mux:       http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) routes() {
+	// Auth
+	s.mux.HandleFunc("POST /api/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
+
+	// Dashboard
+	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
+
+	// Blocklist
+	s.mux.HandleFunc("POST /api/blocklist/check", s.requireAuth(s.handleBlocklistCheck))
+	s.mux.HandleFunc("GET /api/blocklist", s.requireAuth(s.handleListBlocklist))
+	s.mux.HandleFunc("GET /api/blocklist/export/csv", s.requireAuth(s.handleExportBlocklistCSV))
+	s.mux.HandleFunc("POST /api/blocklist", s.requireAdmin(s.handleCreateBlocklist))
+	s.mux.HandleFunc("PUT /api/blocklist/{id}", s.requireAdmin(s.handleUpdateBlocklist))
+	s.mux.HandleFunc("POST /api/blocklist/{id}/lift", s.requireAdmin(s.handleLiftBlocklist))
+
+	// Logs
+	s.mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
+	s.mux.HandleFunc("GET /api/logs/export/csv", s.requireAuth(s.handleExportLogsCSV))
+	s.mux.HandleFunc("POST /api/logs/checkin", s.requireAuth(s.handleCheckIn))
+	s.mux.HandleFunc("POST /api/logs/{id}/checkout", s.requireAuth(s.handleCheckOut))
+
+	// Master Data
+	s.mux.HandleFunc("GET /api/transporters", s.requireAuth(s.handleListTransporters))
+	s.mux.HandleFunc("POST /api/transporters", s.requireAdmin(s.handleCreateTransporter))
+	s.mux.HandleFunc("PUT /api/transporters/{id}", s.requireAdmin(s.handleUpdateTransporter))
+	s.mux.HandleFunc("DELETE /api/transporters/{id}", s.requireAdmin(s.handleDeleteTransporter))
+	s.mux.HandleFunc("GET /api/drivers", s.requireAuth(s.handleListDrivers))
+	s.mux.HandleFunc("GET /api/vehicles", s.requireAuth(s.handleListVehicles))
+
+	// Users (Admin only)
+	s.mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
+	s.mux.HandleFunc("POST /api/users", s.requireAdmin(s.handleCreateUser))
+	s.mux.HandleFunc("PUT /api/users/{id}", s.requireAdmin(s.handleUpdateUser))
+
+	// Audit Trail
+	s.mux.HandleFunc("GET /api/audit", s.requireAdmin(s.handleListAudit))
+
+	// Settings & Backup
+	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
+	s.mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleUpdateSettings))
+	s.mux.HandleFunc("GET /api/backup/status", s.requireAuth(s.handleBackupStatus))
+	s.mux.HandleFunc("POST /api/backup/run", s.requireAdmin(s.handleBackupRun))
+	s.mux.HandleFunc("GET /api/backup/download/{name}", s.requireAdmin(s.handleBackupDownload))
+	s.mux.HandleFunc("POST /api/backup/restore", s.requireAdmin(s.handleBackupRestore))
+
+	// Static UI
+	fileServer := http.FileServer(http.FS(s.staticFS))
+	s.mux.Handle("/", fileServer)
+}
+
+func (s *Server) currentSession(r *http.Request) (*auth.Session, bool) {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		return s.authMgr.GetSession(c.Value)
+	}
+	return nil, false
+}
+
+func (s *Server) requireAuth(next func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.currentSession(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Silakan login terlebih dahulu."})
+			return
+		}
+		next(w, r, sess)
+	}
+}
+
+func (s *Server) requireAdmin(next func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.currentSession(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Silakan login terlebih dahulu."})
+			return
+		}
+		if sess.Role != "ADMIN" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Akses khusus Administrator."})
+			return
+		}
+		next(w, r, sess)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+// --- AUTH ---
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format permintaan tidak valid."})
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	var id int64
+	var hash, fullName, role string
+	var active int
+	err := s.store.DB().QueryRow(
+		`SELECT id, password_hash, full_name, role, is_active FROM users WHERE username = ?`, username,
+	).Scan(&id, &hash, &fullName, &role, &active)
+	if err != nil || active == 0 || !auth.CheckPassword(hash, req.Password) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Username atau password salah."})
+		return
+	}
+
+	sess, err := s.authMgr.CreateSession(id, username, fullName, role)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Gagal membuat sesi login."})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    sess.Token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  sess.ExpiresAt,
+	})
+	s.store.WriteAudit(id, username, "LOGIN", "USER", id, nil, nil, "Login ke aplikasi")
+	writeJSON(w, http.StatusOK, map[string]any{"user": sess})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		if sess, ok := s.authMgr.GetSession(c.Value); ok {
+			s.store.WriteAudit(sess.UserID, sess.Username, "LOGOUT", "USER", sess.UserID, nil, nil, "Logout dari aplikasi")
+		}
+		s.authMgr.DeleteSession(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":         sess,
+		"company_name": s.store.GetSetting("company_name", "PT Contoh Operasional Logistik"),
+		"gate_name":    s.store.GetSetting("gate_name", "Pos Gerbang Utama"),
+	})
+}
+
+// --- DASHBOARD ---
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	_, _ = s.store.ExpireOldBlocks()
+	today := time.Now().Format("2006-01-02")
+	overstayHours, _ := strconv.Atoi(s.store.GetSetting("overstay_hours", "6"))
+	if overstayHours <= 0 {
+		overstayHours = 6
+	}
+
+	var enteredToday, completedToday, deniedToday, overrideToday, insideNow, activeBlocklist int
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE date(check_in_at) = ? AND status IN ('INSIDE', 'COMPLETED', 'OVERRIDE_ADMIN')`, today).Scan(&enteredToday)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE date(check_out_at) = ? AND status = 'COMPLETED'`, today).Scan(&completedToday)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE date(check_in_at) = ? AND status = 'DENIED_BLOCKED'`, today).Scan(&deniedToday)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE date(check_in_at) = ? AND status = 'OVERRIDE_ADMIN'`, today).Scan(&overrideToday)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE status IN ('INSIDE', 'OVERRIDE_ADMIN') AND check_out_at IS NULL`).Scan(&insideNow)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM blocklist WHERE status = 'ACTIVE'`).Scan(&activeBlocklist)
+
+	recent, _ := s.queryLogs("", "", "", "", 10)
+	insideList, _ := s.queryLogs("ACTIVE_INSIDE", "", "", "", 50)
+
+	overstay := make([]LogEntry, 0)
+	cutoff := time.Now().Add(-time.Duration(overstayHours) * time.Hour)
+	for _, item := range insideList {
+		if t, err := time.ParseInLocation("2006-01-02 15:04:05", item.CheckInAt, time.Local); err == nil {
+			if t.Before(cutoff) {
+				overstay = append(overstay, item)
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats": map[string]int{
+			"entered_today":    enteredToday,
+			"completed_today":  completedToday,
+			"inside_now":       insideNow,
+			"denied_today":     deniedToday,
+			"override_today":   overrideToday,
+			"active_blocklist": activeBlocklist,
+			"overstay_count":   len(overstay),
+		},
+		"overstay_hours": overstayHours,
+		"overstay_list":  overstay,
+		"recent_logs":    recent,
+		"backup": map[string]any{
+			"enabled":          s.backupMgr.Enabled(),
+			"interval_minutes": s.backupMgr.IntervalMinutes(),
+			"last_backup_at":   s.store.GetSetting("last_backup_at", ""),
+			"last_backup_file": s.store.GetSetting("last_backup_file", ""),
+		},
+	})
+}
+
+// --- BLOCKLIST ---
+
+type BlocklistEntry struct {
+	ID              int64   `json:"id"`
+	FullName        string  `json:"full_name"`
+	IDType          string  `json:"id_type"`
+	IDNumber        string  `json:"id_number"`
+	PlateNumber     string  `json:"plate_number"`
+	TransporterName string  `json:"transporter_name"`
+	Category        string  `json:"category"`
+	Reason          string  `json:"reason"`
+	Severity        string  `json:"severity"`
+	BlockType       string  `json:"block_type"`
+	StartDate       string  `json:"start_date"`
+	EndDate         string  `json:"end_date"`
+	Status          string  `json:"status"`
+	EvidenceNote    string  `json:"evidence_note"`
+	CreatedByName   string  `json:"created_by_name"`
+	LiftedByName    string  `json:"lifted_by_name"`
+	LiftedAt        *string `json:"lifted_at"`
+	LiftedReason    string  `json:"lifted_reason"`
+	CreatedAt       string  `json:"created_at"`
+	MatchType       string  `json:"match_type,omitempty"`
+}
+
+func (s *Server) findBlockMatches(fullName, idNumber, plateNumber string) ([]BlocklistEntry, error) {
+	_, _ = s.store.ExpireOldBlocks()
+	normID := db.NormalizeID(idNumber)
+	normPlate := db.NormalizePlate(plateNumber)
+	normName := strings.ToLower(strings.TrimSpace(fullName))
+
+	if normID == "" && normPlate == "" && len(normName) < 3 {
+		return []BlocklistEntry{}, nil
+	}
+
+	rows, err := s.store.DB().Query(`
+		SELECT b.id, b.full_name, b.id_type, b.id_number, b.plate_number, b.transporter_name,
+		       b.category, b.reason, b.severity, b.block_type, b.start_date, b.end_date,
+		       b.status, b.evidence_note, COALESCE(u1.full_name, ''), COALESCE(u2.full_name, ''),
+		       b.lifted_at, b.lifted_reason, b.created_at
+		FROM blocklist b
+		LEFT JOIN users u1 ON u1.id = b.created_by
+		LEFT JOIN users u2 ON u2.id = b.lifted_by
+		WHERE b.status = 'ACTIVE'
+		ORDER BY CASE b.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END, b.id DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	matches := make([]BlocklistEntry, 0)
+	for rows.Next() {
+		var e BlocklistEntry
+		var liftedAt sql.NullString
+		if err := rows.Scan(
+			&e.ID, &e.FullName, &e.IDType, &e.IDNumber, &e.PlateNumber, &e.TransporterName,
+			&e.Category, &e.Reason, &e.Severity, &e.BlockType, &e.StartDate, &e.EndDate,
+			&e.Status, &e.EvidenceNote, &e.CreatedByName, &e.LiftedByName,
+			&liftedAt, &e.LiftedReason, &e.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if liftedAt.Valid {
+			e.LiftedAt = &liftedAt.String
+		}
+
+		var reasons []string
+		eID := db.NormalizeID(e.IDNumber)
+		ePlate := db.NormalizePlate(e.PlateNumber)
+		eName := strings.ToLower(strings.TrimSpace(e.FullName))
+
+		if normID != "" && eID != "" && normID == eID {
+			reasons = append(reasons, "EXACT_ID")
+		}
+		if normPlate != "" && ePlate != "" && normPlate == ePlate {
+			reasons = append(reasons, "EXACT_PLATE")
+		}
+		if len(reasons) == 0 && len(normName) >= 3 && eName != "" {
+			if strings.Contains(eName, normName) || strings.Contains(normName, eName) {
+				reasons = append(reasons, "NAME_SIMILAR")
+			}
+		}
+
+		if len(reasons) > 0 {
+			e.MatchType = strings.Join(reasons, "+")
+			matches = append(matches, e)
+		}
+	}
+	return matches, rows.Err()
+}
+
+func (s *Server) handleBlocklistCheck(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		FullName    string `json:"full_name"`
+		IDNumber    string `json:"id_number"`
+		PlateNumber string `json:"plate_number"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Input tidak valid."})
+		return
+	}
+	matches, err := s.findBlockMatches(req.FullName, req.IDNumber, req.PlateNumber)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	hasExact := false
+	for _, m := range matches {
+		if strings.Contains(m.MatchType, "EXACT_") {
+			hasExact = true
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"blocked":   len(matches) > 0,
+		"has_exact": hasExact,
+		"matches":   matches,
+	})
+}
+
+func (s *Server) handleListBlocklist(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	_, _ = s.store.ExpireOldBlocks()
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	severity := strings.TrimSpace(r.URL.Query().Get("severity"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	query := `
+		SELECT b.id, b.full_name, b.id_type, b.id_number, b.plate_number, b.transporter_name,
+		       b.category, b.reason, b.severity, b.block_type, b.start_date, b.end_date,
+		       b.status, b.evidence_note, COALESCE(u1.full_name, ''), COALESCE(u2.full_name, ''),
+		       b.lifted_at, b.lifted_reason, b.created_at
+		FROM blocklist b
+		LEFT JOIN users u1 ON u1.id = b.created_by
+		LEFT JOIN users u2 ON u2.id = b.lifted_by
+		WHERE 1=1
+	`
+	args := []any{}
+	if status != "" && status != "ALL" {
+		query += " AND b.status = ?"
+		args = append(args, status)
+	}
+	if severity != "" && severity != "ALL" {
+		query += " AND b.severity = ?"
+		args = append(args, severity)
+	}
+	if q != "" {
+		like := "%" + q + "%"
+		query += " AND (b.full_name LIKE ? OR b.id_number LIKE ? OR b.plate_number LIKE ? OR b.transporter_name LIKE ? OR b.reason LIKE ?)"
+		args = append(args, like, like, like, like, like)
+	}
+	query += " ORDER BY CASE b.status WHEN 'ACTIVE' THEN 1 WHEN 'EXPIRED' THEN 2 ELSE 3 END, b.id DESC"
+
+	rows, err := s.store.DB().Query(query, args...)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	list := make([]BlocklistEntry, 0)
+	for rows.Next() {
+		var e BlocklistEntry
+		var liftedAt sql.NullString
+		if err := rows.Scan(
+			&e.ID, &e.FullName, &e.IDType, &e.IDNumber, &e.PlateNumber, &e.TransporterName,
+			&e.Category, &e.Reason, &e.Severity, &e.BlockType, &e.StartDate, &e.EndDate,
+			&e.Status, &e.EvidenceNote, &e.CreatedByName, &e.LiftedByName,
+			&liftedAt, &e.LiftedReason, &e.CreatedAt,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if liftedAt.Valid {
+			e.LiftedAt = &liftedAt.String
+		}
+		list = append(list, e)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleCreateBlocklist(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req BlocklistEntry
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
+	req.FullName = strings.TrimSpace(req.FullName)
+	req.IDNumber = db.NormalizeID(req.IDNumber)
+	req.PlateNumber = db.NormalizePlate(req.PlateNumber)
+	req.Category = strings.TrimSpace(req.Category)
+	req.Reason = strings.TrimSpace(req.Reason)
+	if req.IDType == "" {
+		req.IDType = "KTP"
+	}
+	if req.Severity == "" {
+		req.Severity = "HIGH"
+	}
+	if req.BlockType == "" {
+		req.BlockType = "PERMANENT"
+	}
+	if req.StartDate == "" {
+		req.StartDate = time.Now().Format("2006-01-02")
+	}
+	if req.FullName == "" || req.Category == "" || req.Reason == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama, kategori, dan alasan blokir wajib diisi."})
+		return
+	}
+	if req.BlockType == "TEMPORARY" && req.EndDate == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Tanggal berakhir wajib diisi untuk blokir sementara."})
+		return
+	}
+
+	res, err := s.store.DB().Exec(`
+		INSERT INTO blocklist (full_name, id_type, id_number, plate_number, transporter_name, category, reason, severity, block_type, start_date, end_date, status, evidence_note, created_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+	`, req.FullName, req.IDType, req.IDNumber, req.PlateNumber, strings.TrimSpace(req.TransporterName),
+		req.Category, req.Reason, req.Severity, req.BlockType, req.StartDate, req.EndDate,
+		strings.TrimSpace(req.EvidenceNote), sess.UserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	id, _ := res.LastInsertId()
+	req.ID = id
+	s.store.WriteAudit(sess.UserID, sess.Username, "CREATE_BLOCKLIST", "BLOCKLIST", id, nil, req, fmt.Sprintf("Menambah blocklist: %s (%s)", req.FullName, req.Reason))
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "ok": true})
+}
+
+func (s *Server) handleUpdateBlocklist(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req BlocklistEntry
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
+	req.FullName = strings.TrimSpace(req.FullName)
+	req.IDNumber = db.NormalizeID(req.IDNumber)
+	req.PlateNumber = db.NormalizePlate(req.PlateNumber)
+	if req.FullName == "" || strings.TrimSpace(req.Category) == "" || strings.TrimSpace(req.Reason) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama, kategori, dan alasan wajib diisi."})
+		return
+	}
+	if req.BlockType == "TEMPORARY" && strings.TrimSpace(req.EndDate) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Tanggal berakhir wajib diisi untuk blokir sementara."})
+		return
+	}
+	status := "ACTIVE"
+	if req.BlockType == "TEMPORARY" && req.EndDate < time.Now().Format("2006-01-02") {
+		status = "EXPIRED"
+	}
+	_, err = s.store.DB().Exec(`
+		UPDATE blocklist
+		SET full_name=?, id_type=?, id_number=?, plate_number=?, transporter_name=?,
+		    category=?, reason=?, severity=?, block_type=?, start_date=?, end_date=?,
+		    status=CASE WHEN status='LIFTED' THEN 'LIFTED' ELSE ? END,
+		    evidence_note=?, updated_at=CURRENT_TIMESTAMP
+		WHERE id=?
+	`, req.FullName, req.IDType, req.IDNumber, req.PlateNumber, strings.TrimSpace(req.TransporterName),
+		strings.TrimSpace(req.Category), strings.TrimSpace(req.Reason), req.Severity, req.BlockType,
+		req.StartDate, req.EndDate, status, strings.TrimSpace(req.EvidenceNote), id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_BLOCKLIST", "BLOCKLIST", id, nil, req, fmt.Sprintf("Mengubah data blocklist: %s", req.FullName))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLiftBlocklist(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format tidak valid."})
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Alasan pencabutan blokir wajib diisi."})
+		return
+	}
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	res, err := s.store.DB().Exec(`
+		UPDATE blocklist
+		SET status='LIFTED', lifted_by=?, lifted_at=?, lifted_reason=?, updated_at=CURRENT_TIMESTAMP
+		WHERE id=?
+	`, sess.UserID, nowStr, reason, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data blocklist tidak ditemukan."})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "LIFT_BLOCKLIST", "BLOCKLIST", id, nil, map[string]string{"lifted_reason": reason}, "Mencabut blokir: "+reason)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleExportBlocklistCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`
+		SELECT id, full_name, id_type, id_number, plate_number, transporter_name, category, reason, severity, block_type, start_date, end_date, status, evidence_note, lifted_reason, created_at
+		FROM blocklist ORDER BY id DESC
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	filename := fmt.Sprintf("blocklist-%s.csv", time.Now().Format("2006-01-02"))
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	// UTF-8 BOM untuk Excel Windows
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"ID", "Nama Lengkap", "Tipe ID", "No. Identitas", "No. Polisi", "Transportir", "Kategori", "Alasan", "Tingkat Risiko", "Jenis Blokir", "Mulai", "Berakhir", "Status", "Bukti/Catatan", "Alasan Cabut", "Dibuat"})
+	for rows.Next() {
+		var id int64
+		var fn, it, in, pl, tn, cat, rsn, sev, bt, sd, ed, st, ev, lr, ca string
+		if err := rows.Scan(&id, &fn, &it, &in, &pl, &tn, &cat, &rsn, &sev, &bt, &sd, &ed, &st, &ev, &lr, &ca); err != nil {
+			continue
+		}
+		_ = cw.Write([]string{strconv.FormatInt(id, 10), fn, it, in, pl, tn, cat, rsn, sev, bt, sd, ed, st, ev, lr, ca})
+	}
+	cw.Flush()
+}
+
+// --- ACCESS LOGS ---
+
+type LogEntry struct {
+	ID                 int64   `json:"id"`
+	LogCode            string  `json:"log_code"`
+	TransporterName    string  `json:"transporter_name"`
+	DriverName         string  `json:"driver_name"`
+	DriverIDNumber     string  `json:"driver_id_number"`
+	HelperName         string  `json:"helper_name"`
+	PlateNumber        string  `json:"plate_number"`
+	DONumber           string  `json:"do_number"`
+	CargoType          string  `json:"cargo_type"`
+	Purpose            string  `json:"purpose"`
+	GateName           string  `json:"gate_name"`
+	CheckInAt          string  `json:"check_in_at"`
+	CheckOutAt         *string `json:"check_out_at"`
+	Status             string  `json:"status"`
+	MatchedBlocklistID *int64  `json:"matched_blocklist_id"`
+	OverrideByName     string  `json:"override_by_name"`
+	OverrideReason     string  `json:"override_reason"`
+	Notes              string  `json:"notes"`
+	OperatorInName     string  `json:"operator_in_name"`
+	OperatorOutName    string  `json:"operator_out_name"`
+}
+
+func (s *Server) queryLogs(status, fromDate, toDate, q string, limit int) ([]LogEntry, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 200
+	}
+	query := `
+		SELECT l.id, l.log_code, l.transporter_name, l.driver_name, l.driver_id_number,
+		       l.helper_name, l.plate_number, l.do_number, l.cargo_type, l.purpose, l.gate_name,
+		       l.check_in_at, l.check_out_at, l.status, l.matched_blocklist_id,
+		       COALESCE(uo.full_name, ''), l.override_reason, l.notes,
+		       COALESCE(ui.full_name, ''), COALESCE(ux.full_name, '')
+		FROM access_logs l
+		LEFT JOIN users ui ON ui.id = l.operator_in_id
+		LEFT JOIN users ux ON ux.id = l.operator_out_id
+		LEFT JOIN users uo ON uo.id = l.override_by
+		WHERE 1=1
+	`
+	args := []any{}
+	switch status {
+	case "", "ALL":
+	case "ACTIVE_INSIDE":
+		query += " AND l.status IN ('INSIDE', 'OVERRIDE_ADMIN') AND l.check_out_at IS NULL"
+	default:
+		query += " AND l.status = ?"
+		args = append(args, status)
+	}
+	if fromDate != "" {
+		query += " AND date(l.check_in_at) >= ?"
+		args = append(args, fromDate)
+	}
+	if toDate != "" {
+		query += " AND date(l.check_in_at) <= ?"
+		args = append(args, toDate)
+	}
+	if q != "" {
+		like := "%" + q + "%"
+		query += " AND (l.log_code LIKE ? OR l.transporter_name LIKE ? OR l.driver_name LIKE ? OR l.driver_id_number LIKE ? OR l.plate_number LIKE ? OR l.do_number LIKE ?)"
+		args = append(args, like, like, like, like, like, like)
+	}
+	query += " ORDER BY l.check_in_at DESC, l.id DESC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.store.DB().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]LogEntry, 0)
+	for rows.Next() {
+		var e LogEntry
+		var checkOut sql.NullString
+		var matchedID sql.NullInt64
+		if err := rows.Scan(
+			&e.ID, &e.LogCode, &e.TransporterName, &e.DriverName, &e.DriverIDNumber,
+			&e.HelperName, &e.PlateNumber, &e.DONumber, &e.CargoType, &e.Purpose, &e.GateName,
+			&e.CheckInAt, &checkOut, &e.Status, &matchedID,
+			&e.OverrideByName, &e.OverrideReason, &e.Notes,
+			&e.OperatorInName, &e.OperatorOutName,
+		); err != nil {
+			return nil, err
+		}
+		if checkOut.Valid {
+			e.CheckOutAt = &checkOut.String
+		}
+		if matchedID.Valid {
+			v := matchedID.Int64
+			e.MatchedBlocklistID = &v
+		}
+		list = append(list, e)
+	}
+	return list, rows.Err()
+}
+
+func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	fromDate := strings.TrimSpace(r.URL.Query().Get("from"))
+	toDate := strings.TrimSpace(r.URL.Query().Get("to"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	list, err := s.queryLogs(status, fromDate, toDate, q, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		TransporterName    string `json:"transporter_name"`
+		DriverName         string `json:"driver_name"`
+		DriverIDType       string `json:"driver_id_type"`
+		DriverIDNumber     string `json:"driver_id_number"`
+		DriverPhone        string `json:"driver_phone"`
+		HelperName         string `json:"helper_name"`
+		PlateNumber        string `json:"plate_number"`
+		VehicleType        string `json:"vehicle_type"`
+		DONumber           string `json:"do_number"`
+		CargoType          string `json:"cargo_type"`
+		Purpose            string `json:"purpose"`
+		GateName           string `json:"gate_name"`
+		Notes              string `json:"notes"`
+		Action             string `json:"action"` // ALLOW, DENY, OVERRIDE
+		MatchedBlocklistID int64  `json:"matched_blocklist_id"`
+		OverrideUsername   string `json:"override_username"`
+		OverridePassword   string `json:"override_password"`
+		OverrideReason     string `json:"override_reason"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
+
+	req.TransporterName = strings.TrimSpace(req.TransporterName)
+	req.DriverName = strings.TrimSpace(req.DriverName)
+	req.DriverIDNumber = db.NormalizeID(req.DriverIDNumber)
+	req.PlateNumber = db.NormalizePlate(req.PlateNumber)
+	if req.DriverIDType == "" {
+		req.DriverIDType = "KTP"
+	}
+	if req.GateName == "" {
+		req.GateName = s.store.GetSetting("gate_name", "Pos Gerbang Utama")
+	}
+	action := strings.ToUpper(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "ALLOW"
+	}
+
+	if req.TransporterName == "" || req.DriverName == "" || req.DriverIDNumber == "" || req.PlateNumber == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Transportir, nama supir, No. KTP/SIM, dan No. Polisi wajib diisi."})
+		return
+	}
+
+	matches, err := s.findBlockMatches(req.DriverName, req.DriverIDNumber, req.PlateNumber)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	status := "INSIDE"
+	var matchedID any = nil
+	var overrideBy any = nil
+	overrideReason := ""
+
+	switch action {
+	case "ALLOW":
+		for _, m := range matches {
+			if strings.Contains(m.MatchType, "EXACT_") {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":   "Terdeteksi pada daftar BLOCKLIST aktif! Pilih Tolak Masuk atau Override Admin.",
+					"blocked": true,
+					"matches": matches,
+				})
+				return
+			}
+		}
+	case "DENY":
+		status = "DENIED_BLOCKED"
+		if req.MatchedBlocklistID > 0 {
+			matchedID = req.MatchedBlocklistID
+		} else if len(matches) > 0 {
+			matchedID = matches[0].ID
+		}
+	case "OVERRIDE":
+		overrideReason = strings.TrimSpace(req.OverrideReason)
+		if overrideReason == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Alasan Override Admin wajib diisi."})
+			return
+		}
+		adminUser := strings.TrimSpace(req.OverrideUsername)
+		if adminUser == "" {
+			adminUser = sess.Username
+		}
+		var adminID int64
+		var adminHash, adminRole string
+		var adminActive int
+		err := s.store.DB().QueryRow(
+			`SELECT id, password_hash, role, is_active FROM users WHERE username = ?`, adminUser,
+		).Scan(&adminID, &adminHash, &adminRole, &adminActive)
+		if err != nil || adminActive == 0 || adminRole != "ADMIN" || !auth.CheckPassword(adminHash, req.OverridePassword) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Otorisasi Admin gagal. Periksa username & password Admin."})
+			return
+		}
+		status = "OVERRIDE_ADMIN"
+		overrideBy = adminID
+		if req.MatchedBlocklistID > 0 {
+			matchedID = req.MatchedBlocklistID
+		} else if len(matches) > 0 {
+			matchedID = matches[0].ID
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Aksi tidak dikenal."})
+		return
+	}
+
+	now := time.Now()
+	nowStr := now.Format("2006-01-02 15:04:05")
+	logCode := fmt.Sprintf("LOG-%s-%03d", now.Format("20060102-150405"), now.Nanosecond()%1000)
+
+	tx, err := s.store.DB().Begin()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Link transporter if exists
+	var transporterID sql.NullInt64
+	_ = tx.QueryRow(`SELECT id FROM transporters WHERE LOWER(name) = LOWER(?) LIMIT 1`, req.TransporterName).Scan(&transporterID)
+	var tIDVal any = nil
+	if transporterID.Valid {
+		tIDVal = transporterID.Int64
+	}
+
+	// Upsert driver
+	var driverIDVal any = nil
+	_, _ = tx.Exec(`
+		INSERT INTO drivers (id_type, id_number, full_name, phone, transporter_id)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(id_number) DO UPDATE SET full_name=excluded.full_name, phone=CASE WHEN excluded.phone!='' THEN excluded.phone ELSE drivers.phone END
+	`, req.DriverIDType, req.DriverIDNumber, req.DriverName, strings.TrimSpace(req.DriverPhone), tIDVal)
+	var dID int64
+	if err := tx.QueryRow(`SELECT id FROM drivers WHERE id_number = ?`, req.DriverIDNumber).Scan(&dID); err == nil {
+		driverIDVal = dID
+	}
+
+	// Upsert vehicle
+	vType := strings.TrimSpace(req.VehicleType)
+	if vType == "" {
+		vType = "Truk"
+	}
+	_, _ = tx.Exec(`
+		INSERT INTO vehicles (plate_number, vehicle_type, transporter_id)
+		VALUES (?, ?, ?)
+		ON CONFLICT(plate_number) DO NOTHING
+	`, req.PlateNumber, vType, tIDVal)
+
+	res, err := tx.Exec(`
+		INSERT INTO access_logs (
+			log_code, transporter_id, transporter_name, driver_id, driver_name, driver_id_number,
+			helper_name, plate_number, do_number, cargo_type, purpose, gate_name,
+			check_in_at, status, matched_blocklist_id, override_by, override_reason, notes, operator_in_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, logCode, tIDVal, req.TransporterName, driverIDVal, req.DriverName, req.DriverIDNumber,
+		strings.TrimSpace(req.HelperName), req.PlateNumber, strings.TrimSpace(req.DONumber),
+		strings.TrimSpace(req.CargoType), strings.TrimSpace(req.Purpose), req.GateName,
+		nowStr, status, matchedID, overrideBy, overrideReason, strings.TrimSpace(req.Notes), sess.UserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	logID, _ := res.LastInsertId()
+
+	if err := tx.Commit(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	if status == "DENIED_BLOCKED" {
+		s.store.WriteAudit(sess.UserID, sess.Username, "CHECKIN_DENIED_BLOCKED", "ACCESS_LOG", logID, nil, map[string]any{"driver": req.DriverName, "plate": req.PlateNumber, "id_number": req.DriverIDNumber}, "Percobaan masuk ditolak karena blocklist aktif")
+	} else if status == "OVERRIDE_ADMIN" {
+		s.store.WriteAudit(sess.UserID, sess.Username, "CHECKIN_OVERRIDE_ADMIN", "ACCESS_LOG", logID, nil, map[string]any{"driver": req.DriverName, "plate": req.PlateNumber, "override_reason": overrideReason}, "Override Admin: "+overrideReason)
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":       true,
+		"id":       logID,
+		"log_code": logCode,
+		"status":   status,
+	})
+}
+
+func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		Notes string `json:"notes"`
+	}
+	_ = decodeJSON(r, &req)
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	notes := strings.TrimSpace(req.Notes)
+
+	res, err := s.store.DB().Exec(`
+		UPDATE access_logs
+		SET check_out_at = ?,
+		    status = 'COMPLETED',
+		    operator_out_id = ?,
+		    notes = CASE WHEN ? != '' THEN CASE WHEN notes != '' THEN notes || ' | Keluar: ' || ? ELSE 'Keluar: ' || ? END ELSE notes END
+		WHERE id = ? AND status IN ('INSIDE', 'OVERRIDE_ADMIN') AND check_out_at IS NULL
+	`, nowStr, sess.UserID, notes, notes, notes, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	aff, _ := res.RowsAffected()
+	if aff == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data log aktif tidak ditemukan atau sudah check-out."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "check_out_at": nowStr})
+}
+
+func (s *Server) handleExportLogsCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	fromDate := strings.TrimSpace(r.URL.Query().Get("from"))
+	toDate := strings.TrimSpace(r.URL.Query().Get("to"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	list, err := s.queryLogs(status, fromDate, toDate, q, 2000)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	filename := fmt.Sprintf("log-transportir-%s.csv", time.Now().Format("2006-01-02"))
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"Kode Log", "Status", "Waktu Masuk", "Waktu Keluar", "Transportir", "No. Polisi", "Nama Supir", "NIK/No. ID", "Kenek", "No. DO/Surat Jalan", "Jenis Muatan", "Keperluan", "Gate", "Petugas Masuk", "Petugas Keluar", "Override Admin", "Alasan Override", "Catatan"})
+	for _, e := range list {
+		outStr := ""
+		if e.CheckOutAt != nil {
+			outStr = *e.CheckOutAt
+		}
+		_ = cw.Write([]string{e.LogCode, e.Status, e.CheckInAt, outStr, e.TransporterName, e.PlateNumber, e.DriverName, e.DriverIDNumber, e.HelperName, e.DONumber, e.CargoType, e.Purpose, e.GateName, e.OperatorInName, e.OperatorOutName, e.OverrideByName, e.OverrideReason, e.Notes})
+	}
+	cw.Flush()
+}
+
+// --- MASTER DATA ---
+
+type Transporter struct {
+	ID            int64  `json:"id"`
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	ContactPerson string `json:"contact_person"`
+	Phone         string `json:"phone"`
+	Address       string `json:"address"`
+	IsActive      bool   `json:"is_active"`
+}
+
+func (s *Server) handleListTransporters(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`SELECT id, COALESCE(code,''), name, contact_person, phone, address, is_active FROM transporters ORDER BY name ASC`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	list := make([]Transporter, 0)
+	for rows.Next() {
+		var t Transporter
+		var active int
+		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.ContactPerson, &t.Phone, &t.Address, &active); err != nil {
+			continue
+		}
+		t.IsActive = active == 1
+		list = append(list, t)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleCreateTransporter(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var t Transporter
+	if err := decodeJSON(r, &t); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	t.Name = strings.TrimSpace(t.Name)
+	t.Code = strings.ToUpper(strings.TrimSpace(t.Code))
+	if t.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama transportir wajib diisi."})
+		return
+	}
+	if t.Code == "" {
+		t.Code = fmt.Sprintf("TRP-%03d", time.Now().Unix()%1000)
+	}
+	res, err := s.store.DB().Exec(
+		`INSERT INTO transporters (code, name, contact_person, phone, address, is_active) VALUES (?, ?, ?, ?, ?, 1)`,
+		t.Code, t.Name, strings.TrimSpace(t.ContactPerson), strings.TrimSpace(t.Phone), strings.TrimSpace(t.Address),
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Kode transportir mungkin sudah digunakan."})
+		return
+	}
+	id, _ := res.LastInsertId()
+	s.store.WriteAudit(sess.UserID, sess.Username, "CREATE_TRANSPORTER", "TRANSPORTER", id, nil, t, "Tambah transportir: "+t.Name)
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleUpdateTransporter(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var t Transporter
+	if err := decodeJSON(r, &t); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	active := 0
+	if t.IsActive {
+		active = 1
+	}
+	_, err = s.store.DB().Exec(
+		`UPDATE transporters SET code=?, name=?, contact_person=?, phone=?, address=?, is_active=? WHERE id=?`,
+		strings.ToUpper(strings.TrimSpace(t.Code)), strings.TrimSpace(t.Name),
+		strings.TrimSpace(t.ContactPerson), strings.TrimSpace(t.Phone), strings.TrimSpace(t.Address), active, id,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteTransporter(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	_, err = s.store.DB().Exec(`DELETE FROM transporters WHERE id=?`, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "DELETE_TRANSPORTER", "TRANSPORTER", id, nil, nil, "Hapus data transportir")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListDrivers(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`
+		SELECT d.id, d.id_type, d.id_number, d.full_name, d.phone, COALESCE(t.name, '')
+		FROM drivers d LEFT JOIN transporters t ON t.id = d.transporter_id
+		ORDER BY d.full_name ASC LIMIT 500
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id int64
+		var idType, idNum, name, phone, tName string
+		if err := rows.Scan(&id, &idType, &idNum, &name, &phone, &tName); err != nil {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id": id, "id_type": idType, "id_number": idNum, "full_name": name, "phone": phone, "transporter_name": tName,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleListVehicles(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`
+		SELECT v.id, v.plate_number, v.vehicle_type, COALESCE(t.name, '')
+		FROM vehicles v LEFT JOIN transporters t ON t.id = v.transporter_id
+		ORDER BY v.plate_number ASC LIMIT 500
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id int64
+		var plate, vtype, tName string
+		if err := rows.Scan(&id, &plate, &vtype, &tName); err != nil {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id": id, "plate_number": plate, "vehicle_type": vtype, "transporter_name": tName,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// --- USERS ---
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`SELECT id, username, full_name, role, is_active, created_at FROM users ORDER BY id ASC`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id int64
+		var u, fn, role, ca string
+		var act int
+		if err := rows.Scan(&id, &u, &fn, &role, &act, &ca); err != nil {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id": id, "username": u, "full_name": fn, "role": role, "is_active": act == 1, "created_at": ca,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		FullName string `json:"full_name"`
+		Role     string `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	req.FullName = strings.TrimSpace(req.FullName)
+	if req.Role != "ADMIN" {
+		req.Role = "OPERATOR"
+	}
+	if req.Username == "" || len(req.Password) < 6 || req.FullName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Username, nama lengkap, dan password (min 6 karakter) wajib diisi."})
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	res, err := s.store.DB().Exec(`INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES (?, ?, ?, ?, 1)`, req.Username, hash, req.FullName, req.Role)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Username sudah digunakan."})
+		return
+	}
+	id, _ := res.LastInsertId()
+	s.store.WriteAudit(sess.UserID, sess.Username, "CREATE_USER", "USER", id, nil, map[string]string{"username": req.Username, "role": req.Role}, "Menambah user baru")
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		FullName string `json:"full_name"`
+		Role     string `json:"role"`
+		IsActive bool   `json:"is_active"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	if req.Role != "ADMIN" {
+		req.Role = "OPERATOR"
+	}
+	act := 0
+	if req.IsActive {
+		act = 1
+	}
+	if strings.TrimSpace(req.Password) != "" {
+		if len(req.Password) < 6 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password minimal 6 karakter."})
+			return
+		}
+		hash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		_, err = s.store.DB().Exec(`UPDATE users SET full_name=?, role=?, is_active=?, password_hash=? WHERE id=?`, strings.TrimSpace(req.FullName), req.Role, act, hash, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	} else {
+		_, err = s.store.DB().Exec(`UPDATE users SET full_name=?, role=?, is_active=? WHERE id=?`, strings.TrimSpace(req.FullName), req.Role, act, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_USER", "USER", id, nil, map[string]any{"role": req.Role, "is_active": req.IsActive}, "Memperbarui akun user")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// --- AUDIT TRAIL ---
+
+func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := s.store.DB().Query(`
+		SELECT id, COALESCE(username,''), action, entity_type, COALESCE(entity_id,0), note, created_at
+		FROM audit_trails ORDER BY id DESC LIMIT 300
+	`)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, eid int64
+		var un, act, et, note, ca string
+		if err := rows.Scan(&id, &un, &act, &et, &eid, &note, &ca); err != nil {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id": id, "username": un, "action": act, "entity_type": et, "entity_id": eid, "note": note, "created_at": ca,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// --- SETTINGS & BACKUP ---
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	all, err := s.store.GetAllSettings()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": all})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req map[string]string
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	allowed := map[string]bool{
+		"company_name":            true,
+		"gate_name":               true,
+		"overstay_hours":          true,
+		"auto_backup_enabled":     true,
+		"backup_interval_minutes": true,
+		"backup_retention_count":  true,
+		"backup_dir":              true,
+	}
+	for k, v := range req {
+		if !allowed[k] {
+			continue
+		}
+		if err := s.store.SetSetting(k, strings.TrimSpace(v)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	s.backupMgr.NotifyConfigChanged()
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_SETTINGS", "SETTINGS", 0, nil, req, "Memperbarui pengaturan aplikasi & auto-backup")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	writeJSON(w, http.StatusOK, s.backupMgr.Status())
+}
+
+func (s *Server) handleBackupRun(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	info, err := s.backupMgr.RunBackup("MANUAL")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "BACKUP_MANUAL", "BACKUP", 0, nil, info, "Backup manual: "+info.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backup": info})
+}
+
+func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	name := r.PathValue("name")
+	path, err := s.backupMgr.ResolveSafeBackupPath(name)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filepath.Base(path)+`"`)
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	ct := r.Header.Get("Content-Type")
+	var srcPath string
+	var cleanup string
+
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(100 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Gagal membaca file upload."})
+			return
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "File backup wajib dipilih."})
+			return
+		}
+		defer f.Close()
+		tmp, err := os.CreateTemp("", "restore-*.db")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if _, err := io.Copy(tmp, f); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		_ = tmp.Close()
+		srcPath = tmp.Name()
+		cleanup = srcPath
+	} else {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := decodeJSON(r, &req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama file tidak valid."})
+			return
+		}
+		p, err := s.backupMgr.ResolveSafeBackupPath(req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		srcPath = p
+	}
+	if cleanup != "" {
+		defer func() { _ = os.Remove(cleanup) }()
+	}
+
+	if err := s.backupMgr.RestoreFromFile(srcPath); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "BACKUP_RESTORE", "BACKUP", 0, nil, nil, "Restore database berhasil dilakukan")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Database berhasil direstore."})
+}

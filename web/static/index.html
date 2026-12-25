@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transportir Log &amp; Blocklist</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- LOGIN VIEW -->
+  <div id="login-view" class="login-shell">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">TL</div>
+        <div>
+          <h1>Transportir Log</h1>
+          <p>Manajemen Keluar-Masuk &amp; Blocklist Gate</p>
+        </div>
+      </div>
+      <form id="login-form" class="form-stack">
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" type="text" placeholder="admin / operator" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" placeholder="Masukkan password" autocomplete="current-password" required />
+        </div>
+        <div id="login-error" class="alert alert-danger hidden"></div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Masuk ke Aplikasi</button>
+      </form>
+      <div class="login-hint">
+        <strong>Akun Awal (Demo):</strong><br />
+        Admin: <code>admin</code> / <code>admin123</code> &bull; Operator: <code>operator</code> / <code>operator123</code>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-badge small">TL</div>
+        <div class="brand-text">
+          <div class="brand-title">Transportir Log</div>
+          <div id="sidebar-company" class="brand-sub">PT Operasional Logistik</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-page="dashboard">Dashboard</button>
+        <button class="nav-item" data-page="checkin">Check-In / Keluar</button>
+        <button class="nav-item" data-page="inside">
+          Sedang di Dalam
+          <span id="nav-inside-badge" class="badge badge-blue">0</span>
+        </button>
+        <button class="nav-item" data-page="logs">Riwayat Log</button>
+        <button class="nav-item" data-page="blocklist">
+          Blocklist Orang
+          <span id="nav-block-badge" class="badge badge-red">0</span>
+        </button>
+        <button class="nav-item" data-page="master">Master Data</button>
+        <button class="nav-item admin-only" data-page="settings">Backup &amp; Pengaturan</button>
+        <button class="nav-item admin-only" data-page="audit">Audit Trail</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="backup-indicator" id="sidebar-backup-status">
+          <span class="dot dot-green"></span>
+          <span>Auto-Backup Aktif</span>
+        </div>
+        <div class="user-card">
+          <div>
+            <div id="user-fullname" class="user-name">-</div>
+            <div id="user-role" class="user-role">-</div>
+          </div>
+          <button id="btn-logout" class="btn btn-ghost btn-sm" title="Keluar">Keluar</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Dashboard</h2>
+          <p id="page-subtitle" class="muted">Ringkasan operasional pos gerbang hari ini</p>
+        </div>
+        <div class="topbar-right">
+          <span id="topbar-gate" class="pill">Pos Gerbang Utama</span>
+          <span id="topbar-clock" class="clock">--:--:--</span>
+        </div>
+      </header>
+
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- PAGE: DASHBOARD -->
+      <section id="page-dashboard" class="page active">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Masuk Hari Ini</div>
+            <div id="kpi-entered" class="kpi-value">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Keluar Hari Ini</div>
+            <div id="kpi-completed" class="kpi-value text-green">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Masih di Dalam</div>
+            <div id="kpi-inside" class="kpi-value text-blue">0</div>
+          </div>
+          <div class="kpi-card kpi-alert">
+            <div class="kpi-label">Ditolak (Blocklist)</div>
+            <div id="kpi-denied" class="kpi-value text-red">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Blocklist Aktif</div>
+            <div id="kpi-blocklist" class="kpi-value text-amber">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Override Admin</div>
+            <div id="kpi-override" class="kpi-value text-purple">0</div>
+          </div>
+        </div>
+
+        <div id="overstay-panel" class="card card-warn hidden">
+          <div class="card-head">
+            <h3>Peringatan Kendaraan Lama di Dalam (&gt; <span id="overstay-hours-label">6</span> Jam)</h3>
+          </div>
+          <div id="overstay-list" class="table-wrap"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Aktivitas Terakhir</h3>
+              <button class="btn btn-outline btn-sm" data-goto="logs">Lihat Semua</button>
+            </div>
+            <div id="dashboard-recent" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Status Auto-Backup</h3>
+              <button class="btn btn-outline btn-sm admin-only" data-goto="settings">Kelola</button>
+            </div>
+            <div id="dashboard-backup" class="backup-summary"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: CHECK-IN / CHECK-OUT -->
+      <section id="page-checkin" class="page">
+        <div class="grid-checkin">
+          <div class="card">
+            <div class="card-head">
+              <h3>Form Check-In Transportir</h3>
+              <span class="pill pill-info">Cek Blocklist Otomatis</span>
+            </div>
+
+            <div id="live-block-banner" class="alert alert-danger hidden">
+              <strong>PERINGATAN BLOCKLIST!</strong> Ditemukan kecocokan aktif pada daftar blokir. Periksa detail sebelum mengizinkan masuk.
+            </div>
+
+            <form id="checkin-form" class="form-grid">
+              <div class="field col-2">
+                <label for="ci-transporter">Perusahaan Transportir *</label>
+                <input id="ci-transporter" list="transporter-datalist" placeholder="Ketik atau pilih transportir" required />
+                <datalist id="transporter-datalist"></datalist>
+              </div>
+              <div class="field">
+                <label for="ci-plate">No. Polisi Kendaraan *</label>
+                <input id="ci-plate" list="vehicle-datalist" class="uppercase" placeholder="B 9123 UYT" required />
+                <datalist id="vehicle-datalist"></datalist>
+              </div>
+              <div class="field">
+                <label for="ci-vtype">Jenis Kendaraan</label>
+                <select id="ci-vtype">
+                  <option value="Truk">Truk</option>
+                  <option value="Wingbox">Wingbox</option>
+                  <option value="CDD Box">CDD Box</option>
+                  <option value="CDE">CDE</option>
+                  <option value="Trailer 40ft">Trailer 40ft</option>
+                  <option value="Pickup">Pickup</option>
+                  <option value="Lainnya">Lainnya</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ci-idtype">Tipe Identitas</label>
+                <select id="ci-idtype">
+                  <option value="KTP">KTP</option>
+                  <option value="SIM">SIM</option>
+                  <option value="Paspor">Paspor</option>
+                  <option value="Lainnya">Lainnya</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ci-idnum">No. KTP / SIM (NIK) *</label>
+                <input id="ci-idnum" placeholder="Contoh: 3201019901850099" required />
+              </div>
+              <div class="field">
+                <label for="ci-driver">Nama Lengkap Supir *</label>
+                <input id="ci-driver" list="driver-datalist" placeholder="Nama sesuai KTP/SIM" required />
+                <datalist id="driver-datalist"></datalist>
+              </div>
+              <div class="field">
+                <label for="ci-phone">No. HP Supir</label>
+                <input id="ci-phone" placeholder="0812xxxxxxxx" />
+              </div>
+              <div class="field">
+                <label for="ci-helper">Nama Kenek / Pendamping</label>
+                <input id="ci-helper" placeholder="Opsional" />
+              </div>
+              <div class="field">
+                <label for="ci-do">No. DO / Surat Jalan</label>
+                <input id="ci-do" placeholder="DO-2026-xxxx" />
+              </div>
+              <div class="field">
+                <label for="ci-cargo">Jenis Muatan</label>
+                <input id="ci-cargo" placeholder="Bahan Baku / Produk Jadi / Kosong" />
+              </div>
+              <div class="field">
+                <label for="ci-purpose">Tujuan / Keperluan</label>
+                <input id="ci-purpose" placeholder="Bongkar Muat Gudang A" />
+              </div>
+              <div class="field">
+                <label for="ci-gate">Pos / Gate</label>
+                <input id="ci-gate" placeholder="Pos Gerbang Utama" />
+              </div>
+              <div class="field col-2">
+                <label for="ci-notes">Catatan</label>
+                <input id="ci-notes" placeholder="Catatan tambahan pemeriksaan" />
+              </div>
+              <div class="form-actions col-2">
+                <button type="button" id="btn-reset-checkin" class="btn btn-outline">Reset</button>
+                <button type="button" id="btn-check-block-manual" class="btn btn-outline">Cek Blocklist Sekarang</button>
+                <button type="submit" class="btn btn-primary btn-lg">Simpan Check-In</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Sedang di Dalam (Check-Out Cepat)</h3>
+            </div>
+            <div id="quick-inside-list" class="quick-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: ACTIVE INSIDE -->
+      <section id="page-inside" class="page">
+        <div class="card">
+          <div class="card-head">
+            <h3>Daftar Transportir Sedang di Dalam Area</h3>
+            <button id="btn-refresh-inside" class="btn btn-outline btn-sm">Muat Ulang</button>
+          </div>
+          <div id="inside-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- PAGE: HISTORY LOGS -->
+      <section id="page-logs" class="page">
+        <div class="card">
+          <div class="filter-bar">
+            <input id="logs-q" type="text" placeholder="Cari kode, supir, NIK, plat, transportir, DO..." />
+            <select id="logs-status">
+              <option value="ALL">Semua Status</option>
+              <option value="INSIDE">Di Dalam</option>
+              <option value="COMPLETED">Selesai (Keluar)</option>
+              <option value="DENIED_BLOCKED">Ditolak (Blocklist)</option>
+              <option value="OVERRIDE_ADMIN">Override Admin</option>
+            </select>
+            <input id="logs-from" type="date" title="Dari tanggal" />
+            <input id="logs-to" type="date" title="Sampai tanggal" />
+            <button id="btn-filter-logs" class="btn btn-primary">Filter</button>
+            <button id="btn-export-logs" class="btn btn-outline">Export CSV/Excel</button>
+          </div>
+          <div id="logs-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- PAGE: BLOCKLIST -->
+      <section id="page-blocklist" class="page">
+        <div class="card">
+          <div class="filter-bar">
+            <input id="bl-q" type="text" placeholder="Cari nama, NIK, plat, transportir, alasan..." />
+            <select id="bl-status">
+              <option value="ACTIVE">Aktif</option>
+              <option value="ALL">Semua Status</option>
+              <option value="LIFTED">Dicabut (Unblock)</option>
+              <option value="EXPIRED">Kedaluwarsa</option>
+            </select>
+            <select id="bl-severity">
+              <option value="ALL">Semua Risiko</option>
+              <option value="CRITICAL">Kritis</option>
+              <option value="HIGH">Tinggi</option>
+              <option value="MEDIUM">Sedang</option>
+              <option value="LOW">Rendah</option>
+            </select>
+            <button id="btn-filter-bl" class="btn btn-outline">Cari</button>
+            <button id="btn-export-bl" class="btn btn-outline">Export CSV</button>
+            <button id="btn-add-bl" class="btn btn-danger admin-only">+ Tambah Blocklist</button>
+          </div>
+          <div id="blocklist-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- PAGE: MASTER DATA -->
+      <section id="page-master" class="page">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="transporters">Perusahaan Transportir</button>
+          <button class="tab-btn" data-tab="drivers">Data Supir</button>
+          <button class="tab-btn" data-tab="vehicles">Data Kendaraan</button>
+          <button class="tab-btn admin-only" data-tab="users">Akun Pengguna</button>
+        </div>
+
+        <div id="tab-transporters" class="tab-pane active card">
+          <div class="card-head">
+            <h3>Daftar Perusahaan Transportir</h3>
+            <button id="btn-add-transporter" class="btn btn-primary btn-sm admin-only">+ Tambah Transportir</button>
+          </div>
+          <div id="transporters-table" class="table-wrap"></div>
+        </div>
+
+        <div id="tab-drivers" class="tab-pane card hidden">
+          <div class="card-head"><h3>Daftar Supir (Otomatis dari Log Check-In)</h3></div>
+          <div id="drivers-table" class="table-wrap"></div>
+        </div>
+
+        <div id="tab-vehicles" class="tab-pane card hidden">
+          <div class="card-head"><h3>Daftar Kendaraan (Otomatis dari Log Check-In)</h3></div>
+          <div id="vehicles-table" class="table-wrap"></div>
+        </div>
+
+        <div id="tab-users" class="tab-pane card hidden">
+          <div class="card-head">
+            <h3>Manajemen Akun Pengguna</h3>
+            <button id="btn-add-user" class="btn btn-primary btn-sm">+ Tambah Akun</button>
+          </div>
+          <div id="users-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- PAGE: SETTINGS & BACKUP -->
+      <section id="page-settings" class="page">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h3>Pengaturan Aplikasi &amp; Auto-Backup</h3></div>
+            <form id="settings-form" class="form-stack">
+              <div class="field">
+                <label for="set-company">Nama Perusahaan</label>
+                <input id="set-company" type="text" required />
+              </div>
+              <div class="field">
+                <label for="set-gate">Nama Pos / Gate Default</label>
+                <input id="set-gate" type="text" required />
+              </div>
+              <div class="field">
+                <label for="set-overstay">Batas Peringatan Kendaraan Lama (Jam)</label>
+                <input id="set-overstay" type="number" min="1" max="168" required />
+              </div>
+              <hr class="divider" />
+              <div class="field checkbox-field">
+                <input id="set-backup-enabled" type="checkbox" />
+                <label for="set-backup-enabled">Aktifkan Auto-Backup Otomatis</label>
+              </div>
+              <div class="field">
+                <label for="set-backup-interval">Interval Auto-Backup (Menit)</label>
+                <select id="set-backup-interval">
+                  <option value="15">Setiap 15 menit</option>
+                  <option value="30">Setiap 30 menit</option>
+                  <option value="60">Setiap 1 jam</option>
+                  <option value="180">Setiap 3 jam</option>
+                  <option value="360">Setiap 6 jam</option>
+                  <option value="1440">Setiap 24 jam</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="set-backup-retention">Simpan Maksimal Jumlah Backup</label>
+                <input id="set-backup-retention" type="number" min="3" max="365" required />
+              </div>
+              <div class="field">
+                <label for="set-backup-dir">Folder Tujuan Backup (bisa ke drive D:\ / USB)</label>
+                <input id="set-backup-dir" type="text" required />
+              </div>
+              <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Riwayat File Backup</h3>
+              <button id="btn-run-backup" class="btn btn-primary btn-sm">Backup Sekarang</button>
+            </div>
+            <div id="backup-meta" class="muted mb-12"></div>
+            <div class="restore-upload mb-12">
+              <label for="restore-file-input" class="btn btn-outline btn-sm">Upload File Backup (.db) untuk Restore</label>
+              <input id="restore-file-input" type="file" accept=".db" class="hidden" />
+            </div>
+            <div id="backup-files-table" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE: AUDIT TRAIL -->
+      <section id="page-audit" class="page">
+        <div class="card">
+          <div class="card-head">
+            <h3>Audit Trail (Jejak Aktivitas Sensitif)</h3>
+            <button id="btn-refresh-audit" class="btn btn-outline btn-sm">Muat Ulang</button>
+          </div>
+          <div id="audit-table" class="table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: BLOCKLIST ALERT (CRITICAL) -->
+  <div id="modal-block-alert" class="modal-backdrop hidden">
+    <div class="modal modal-danger">
+      <div class="modal-header-danger">
+        <h3>PERINGATAN: TERDETEKSI DI DAFTAR BLOCKLIST!</h3>
+      </div>
+      <div class="modal-body">
+        <p class="mb-12">Orang atau kendaraan ini cocok dengan data <strong>Blocklist Aktif</strong>. Jangan izinkan masuk tanpa persetujuan Admin.</p>
+        <div id="block-alert-details"></div>
+
+        <div id="override-section" class="override-box hidden">
+          <h4>Otorisasi Override Admin</h4>
+          <div class="form-grid">
+            <div class="field">
+              <label for="ov-user">Username Admin</label>
+              <input id="ov-user" type="text" placeholder="admin" />
+            </div>
+            <div class="field">
+              <label for="ov-pass">Password Admin</label>
+              <input id="ov-pass" type="password" placeholder="Password Admin" />
+            </div>
+            <div class="field col-2">
+              <label for="ov-reason">Alasan Wajib Override *</label>
+              <input id="ov-reason" type="text" placeholder="Contoh: Sudah mendapat izin tertulis dari Manajer Operasional" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-block-modal" class="btn btn-outline">Kembali Edit Form</button>
+        <button id="btn-toggle-override" class="btn btn-warning">Override Admin</button>
+        <button id="btn-confirm-override" class="btn btn-purple hidden">Simpan Override Masuk</button>
+        <button id="btn-deny-entry" class="btn btn-danger">Tolak Masuk &amp; Catat Log</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: GENERIC FORM (BLOCKLIST / TRANSPORTER / USER / LIFT) -->
+  <div id="modal-form" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-form-title">Form</h3>
+        <button id="btn-close-modal-form" class="btn btn-ghost btn-sm">&times;</button>
+      </div>
+      <div id="modal-form-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

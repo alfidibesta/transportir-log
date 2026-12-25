@@ -1,0 +1,127 @@
+# Transportir Log & Blocklist (Aplikasi Desktop Windows)
+
+Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
+
+> **Download Aplikasi (`.exe`):** Buka halaman [**Releases → v1.0.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
+
+---
+
+## Ringkasan Fitur
+- **Ringan & Tanpa Install Runtime:** Dibangun dengan **Go + SQLite pure-Go (`modernc.org/sqlite`)** dan antarmuka HTML/CSS/JS yang di-embed langsung ke dalam satu file `.exe` (~11 MB). Tidak butuh Electron, Python, Node.js, atau internet.
+- **100% Offline (1 PC):** Semua data tersimpan lokal di `data/transportir.db` di sebelah file `.exe`.
+- **Deteksi Blocklist Real-Time:**
+  - Exact match untuk **NIK/No. KTP/SIM** dan **No. Polisi Kendaraan** (dinormalisasi otomatis tanpa spasi/kapital).
+  - Peringatan kemiripan berdasarkan **Nama Supir**.
+  - Modal peringatan merah tegas dengan pilihan **Tolak Masuk & Catat Log (`DENIED_BLOCKED`)** atau **Override Admin (`OVERRIDE_ADMIN`)** yang wajib memasukkan username/password Admin + alasan dan tercatat di Audit Trail.
+  - Blokir sementara otomatis menjadi **KEDALUWARSA (`EXPIRED`)** saat melewati tanggal berakhir.
+  - Pencabutan blokir (Unblock) bersifat soft-update (`LIFTED`) — riwayat tidak hilang dan wajib menyertakan alasan.
+- **Auto-Backup Otomatis & Restore Aman:**
+  - Auto-backup saat aplikasi dibuka (`auto-startup`) dan berkala (default setiap 60 menit).
+  - Retention otomatis menghapus file backup terlama (default simpan 30 file terakhir).
+  - Folder tujuan backup dapat diarahkan ke drive lain / USB / folder cloud-sync (mis. `D:\BackupTransportir`).
+  - Restore database otomatis membuat backup pengaman (`pre-restore`) sebelum menimpa database aktif.
+- **Export CSV/Excel:** Dilengkapi UTF-8 BOM sehingga langsung rapi saat dibuka di Microsoft Excel Windows.
+
+---
+
+## Cara Install di PC Windows
+Aplikasi ini bersifat **portable** (tidak perlu wizard installer):
+
+1. Unduh file **`transportir-log.exe`** dari [Releases](https://github.com/alfidibesta/transportir-log/releases/latest) (atau folder `dist/`).
+2. Buat folder khusus di PC Windows, misalnya:
+   ```text
+   C:\Apps\TransportirLog\
+   ```
+3. Pindahkan `transportir-log.exe` ke folder tersebut.
+4. Klik dua kali **`transportir-log.exe`**.
+   - Jika muncul peringatan **Windows Defender SmartScreen** (*Windows protected your PC*), klik **More info → Run anyway** (karena file belum menggunakan code-signing certificate berbayar).
+   - Aplikasi otomatis membuat folder `data/` dan `backups/` di sebelah file `.exe`.
+   - Jendela aplikasi terbuka otomatis dalam mode desktop app menggunakan Microsoft Edge atau Google Chrome yang ada di Windows.
+5. *(Opsional)* Buat shortcut di Desktop: klik kanan `transportir-log.exe` → **Send to → Desktop (create shortcut)**.
+6. *(Opsional)* Jalankan otomatis saat PC nyala: tekan `Win + R`, ketik `shell:startup`, lalu taruh shortcut `transportir-log.exe` di sana.
+
+---
+
+## Akun Login Awal & Data Demo
+Saat pertama kali dijalankan, database otomatis dibuat dengan akun awal:
+
+| Role | Username | Password | Hak Akses |
+| :--- | :--- | :--- | :--- |
+| **Administrator** | `admin` | `admin123` | Akses penuh (Blocklist, Override, Backup/Restore, User, Pengaturan, Audit Trail) |
+| **Operator Pos** | `operator` | `operator123` | Check-In/Check-Out, lihat log, cek blocklist |
+
+> **Penting:** Segera buat akun Admin baru atau ganti password default setelah aplikasi mulai dipakai di operasional.
+
+**Contoh data awal (untuk pengujian):**
+- **Blocklist Aktif (Permanen, Kritis):** `Rudi Hartono` — NIK `3201019901850099` / Plat `B9999ZZZ`
+- **Blocklist Aktif (Sementara, Tinggi):** `Agus Setiawan` — SIM `880412345678`
+- 3 Perusahaan Transportir contoh, 2 Supir, 3 Kendaraan, dan 2 Log contoh.
+
+---
+
+## Panduan Mengelola (Manage) Aplikasi
+
+### 1. Struktur Folder Data
+Setelah aplikasi berjalan, struktur folder di PC Anda akan seperti ini:
+```text
+C:\Apps\TransportirLog\
+├── transportir-log.exe      # File aplikasi utama
+├── data\
+│   └── transportir.db       # Database SQLite utama (JANGAN dihapus manual)
+└── backups\
+    ├── transportir-auto-startup-YYYY-MM-DD_HH-mm-ss.db
+    ├── transportir-auto-YYYY-MM-DD_HH-mm-ss.db
+    └── transportir-manual-YYYY-MM-DD_HH-mm-ss.db
+```
+
+### 2. Mengelola Auto-Backup & Restore
+1. Login sebagai **Admin**, lalu buka menu **Backup & Pengaturan**.
+2. Atur parameter sesuai kebutuhan:
+   - **Aktifkan Auto-Backup Otomatis** (centang).
+   - **Interval Auto-Backup:** 15 / 30 / 60 / 180 / 360 / 1440 menit.
+   - **Simpan Maksimal Jumlah Backup:** misalnya `30` file terakhir.
+   - **Folder Tujuan Backup:** ubah ke drive lain (mis. `D:\BackupTransportir` atau folder Google Drive/OneDrive) agar aman jika harddisk utama rusak.
+3. Klik **Simpan Pengaturan**.
+4. Untuk backup manual kapan saja, klik **Backup Sekarang**.
+5. Untuk **Restore**, klik tombol **Restore** di salah satu baris riwayat backup (atau upload file `.db` dari luar). Sistem otomatis membuat file `pre-restore` sebelum menimpa data.
+
+### 3. Mengelola Daftar Blocklist Orang Masuk
+- **Tambah Blocklist (Admin):** Menu **Blocklist Orang → + Tambah Blocklist**. Isi nama, tipe & nomor identitas (NIK/SIM sangat disarankan), no. polisi opsional, kategori pelanggaran, tingkat risiko, jenis blokir (**Permanen** atau **Sementara**), dan alasan.
+- **Ubah Data:** Klik **Edit** pada baris yang diinginkan.
+- **Cabut Blokir (Unblock):** Klik **Cabut Blokir** dan wajib isi alasan. Data tidak hilang — status berubah menjadi `DICABUT` dan tercatat di **Audit Trail**.
+- **Export Blocklist:** Klik **Export CSV** untuk arsip Excel.
+
+### 4. Mengelola Akun & Master Data
+- **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/hapus oleh Admin).
+- **Supir & Kendaraan:** Terisi otomatis setiap ada Check-In baru.
+- **Akun Pengguna:** Menu **Master Data → Akun Pengguna** (khusus Admin) untuk menambah akun operator pos atau admin baru.
+
+### 5. Export Laporan Harian / Bulanan
+1. Buka menu **Riwayat Log**.
+2. Atur filter **Status**, **Dari Tanggal**, **Sampai Tanggal**, atau kata kunci (plat, NIK, supir, DO).
+3. Klik **Export CSV/Excel** — file `.csv` (UTF-8 BOM) akan terunduh dan siap dibuka rapi di Microsoft Excel.
+
+### 6. Cara Update Versi Aplikasi (`.exe` Baru)
+Data Anda aman karena terpisah di folder `data/` dan `backups/`:
+1. Tutup aplikasi yang sedang berjalan.
+2. Buat backup manual (atau salin folder `data/` untuk jaga-jaga).
+3. Ganti file `transportir-log.exe` lama dengan versi baru.
+4. Jalankan kembali `transportir-log.exe` — semua data lama tetap utuh.
+
+### 7. Menghentikan / Memindahkan Aplikasi ke PC Lain
+- **Tutup aplikasi:** Tutup jendela aplikasi (atau hentikan proses `transportir-log.exe` dari Task Manager jika masih berjalan di background).
+- **Pindah ke PC lain:** Salin seluruh folder `C:\Apps\TransportirLog\` (termasuk folder `data/` dan `backups/`) ke PC baru, lalu jalankan `transportir-log.exe`.
+
+---
+
+## Cara Build Ulang dari Source Code (Developer)
+Prasyarat: Go 1.24+.
+
+```bash
+# Jalankan pengujian integrasi
+go test -v ./...
+
+# Build file Windows .exe (tanpa jendela console hitam)
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o dist/transportir-log.exe .
+```

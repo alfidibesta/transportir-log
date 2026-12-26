@@ -4,9 +4,13 @@
     companyName: "",
     gateName: "Pos Gerbang Utama",
     currentPage: "dashboard",
+    currentMasterTab: "transporters",
     transporters: [],
     drivers: [],
     vehicles: [],
+    quickInsideItems: [],
+    masterUsers: [],
+    auditItems: [],
     blockMatches: [],
     pendingCheckInPayload: null,
   };
@@ -170,8 +174,8 @@
     // Sidebar backup indicator
     const bk = data.backup;
     $("sidebar-backup-status").innerHTML = bk.enabled
-      ? `<span class="dot dot-green"></span><span>Auto-Backup: tiap ${bk.interval_minutes}m</span>`
-      : `<span class="dot dot-gray"></span><span>Auto-Backup Nonaktif</span>`;
+      ? `<span class="dot dot-green"></span><span class="backup-text">Auto-Backup: tiap ${bk.interval_minutes}m</span>`
+      : `<span class="dot dot-gray"></span><span class="backup-text">Auto-Backup Nonaktif</span>`;
 
     $("dashboard-backup").innerHTML = `
       <p><strong>Status:</strong> ${bk.enabled ? '<span class="badge badge-green">AKTIF</span>' : '<span class="badge badge-gray">NONAKTIF</span>'}</p>
@@ -324,12 +328,19 @@
     $("modal-block-alert").classList.add("hidden");
   }
 
-  async function loadQuickInside() {
-    const data = await api("/api/logs?status=ACTIVE_INSIDE&limit=30");
-    const items = data.items || [];
-    $("nav-inside-badge").textContent = items.length;
+  function renderQuickInside() {
+    const q = ($("quick-inside-q")?.value || "").trim().toLowerCase();
+    const items = (state.quickInsideItems || []).filter((r) => {
+      if (!q) return true;
+      return (
+        (r.plate_number || "").toLowerCase().includes(q) ||
+        (r.driver_name || "").toLowerCase().includes(q) ||
+        (r.transporter_name || "").toLowerCase().includes(q) ||
+        (r.log_code || "").toLowerCase().includes(q)
+      );
+    });
     if (items.length === 0) {
-      $("quick-inside-list").innerHTML = `<div class="empty-state">Tidak ada kendaraan di dalam area saat ini.</div>`;
+      $("quick-inside-list").innerHTML = `<div class="empty-state">${q ? "Tidak ada kendaraan cocok dengan pencarian." : "Tidak ada kendaraan di dalam area saat ini."}</div>`;
       return;
     }
     $("quick-inside-list").innerHTML = items.map((r) => `
@@ -343,6 +354,13 @@
       </div>
     `).join("");
     bindCheckoutButtons($("quick-inside-list"));
+  }
+
+  async function loadQuickInside() {
+    const data = await api("/api/logs?status=ACTIVE_INSIDE&limit=50");
+    state.quickInsideItems = data.items || [];
+    $("nav-inside-badge").textContent = state.quickInsideItems.length;
+    renderQuickInside();
   }
 
   function renderInsideTable(items, compact = false) {
@@ -402,10 +420,15 @@
   }
 
   async function loadInside() {
-    const data = await api("/api/logs?status=ACTIVE_INSIDE&limit=200");
+    const q = ($("inside-q")?.value || "").trim();
+    const params = new URLSearchParams({ status: "ACTIVE_INSIDE", limit: "200" });
+    if (q) params.set("q", q);
+    const data = await api(`/api/logs?${params.toString()}`);
     $("inside-table").innerHTML = renderInsideTable(data.items || [], false);
     bindCheckoutButtons($("inside-table"));
-    $("nav-inside-badge").textContent = (data.items || []).length;
+    if (!q) {
+      $("nav-inside-badge").textContent = (data.items || []).length;
+    }
   }
 
   // --- LOGS ---
@@ -668,14 +691,21 @@
   }
 
   // --- MASTER DATA ---
-  async function loadMasterTab(tab) {
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
+  function renderMasterTab(tab) {
+    const q = ($("master-q")?.value || "").trim().toLowerCase();
+    const isAdmin = state.user.role === "ADMIN";
 
     if (tab === "transporters") {
-      const data = await api("/api/transporters");
-      const items = data.items || [];
-      const isAdmin = state.user.role === "ADMIN";
+      const items = (state.transporters || []).filter((t) => {
+        if (!q) return true;
+        return (
+          (t.code || "").toLowerCase().includes(q) ||
+          (t.name || "").toLowerCase().includes(q) ||
+          (t.contact_person || "").toLowerCase().includes(q) ||
+          (t.phone || "").toLowerCase().includes(q) ||
+          (t.address || "").toLowerCase().includes(q)
+        );
+      });
       $("transporters-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Kode</th><th>Nama Perusahaan</th><th>Kontak / HP</th><th>Alamat</th>${isAdmin ? "<th>Aksi</th>" : ""}</tr></thead>
@@ -691,7 +721,7 @@
             `).join("")}
           </tbody>
         </table>
-      ` : `<div class="empty-state">Belum ada data transportir.</div>`;
+      ` : `<div class="empty-state">${q ? "Tidak ada transportir cocok dengan pencarian." : "Belum ada data transportir."}</div>`;
 
       if (isAdmin) {
         $("transporters-table").querySelectorAll(".btn-del-tr").forEach((btn) => {
@@ -704,33 +734,73 @@
         });
       }
     } else if (tab === "drivers") {
-      const data = await api("/api/drivers");
-      const items = data.items || [];
+      const items = (state.drivers || []).filter((d) => {
+        if (!q) return true;
+        return (
+          (d.full_name || "").toLowerCase().includes(q) ||
+          (d.id_number || "").toLowerCase().includes(q) ||
+          (d.phone || "").toLowerCase().includes(q) ||
+          (d.transporter_name || "").toLowerCase().includes(q)
+        );
+      });
       $("drivers-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Nama Lengkap</th><th>Tipe &amp; No. ID</th><th>No. HP</th><th>Transportir</th></tr></thead>
           <tbody>${items.map((d) => `<tr><td><strong>${esc(d.full_name)}</strong></td><td>${esc(d.id_type)}: ${esc(d.id_number)}</td><td>${esc(d.phone || "-")}</td><td>${esc(d.transporter_name || "-")}</td></tr>`).join("")}</tbody>
         </table>
-      ` : `<div class="empty-state">Belum ada data supir.</div>`;
+      ` : `<div class="empty-state">${q ? "Tidak ada supir cocok dengan pencarian." : "Belum ada data supir."}</div>`;
     } else if (tab === "vehicles") {
-      const data = await api("/api/vehicles");
-      const items = data.items || [];
+      const items = (state.vehicles || []).filter((v) => {
+        if (!q) return true;
+        return (
+          (v.plate_number || "").toLowerCase().includes(q) ||
+          (v.vehicle_type || "").toLowerCase().includes(q) ||
+          (v.transporter_name || "").toLowerCase().includes(q)
+        );
+      });
       $("vehicles-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>No. Polisi</th><th>Jenis Armada</th><th>Transportir</th></tr></thead>
           <tbody>${items.map((v) => `<tr><td><strong>${esc(v.plate_number)}</strong></td><td>${esc(v.vehicle_type)}</td><td>${esc(v.transporter_name || "-")}</td></tr>`).join("")}</tbody>
         </table>
-      ` : `<div class="empty-state">Belum ada data kendaraan.</div>`;
+      ` : `<div class="empty-state">${q ? "Tidak ada kendaraan cocok dengan pencarian." : "Belum ada data kendaraan."}</div>`;
     } else if (tab === "users") {
-      const data = await api("/api/users");
-      const items = data.items || [];
-      $("users-table").innerHTML = `
+      const items = (state.masterUsers || []).filter((u) => {
+        if (!q) return true;
+        return (
+          (u.username || "").toLowerCase().includes(q) ||
+          (u.full_name || "").toLowerCase().includes(q) ||
+          (u.role || "").toLowerCase().includes(q)
+        );
+      });
+      $("users-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Username</th><th>Nama Lengkap</th><th>Role</th><th>Status</th><th>Dibuat</th></tr></thead>
           <tbody>${items.map((u) => `<tr><td><code>${esc(u.username)}</code></td><td>${esc(u.full_name)}</td><td>${esc(u.role)}</td><td>${u.is_active ? '<span class="badge badge-green">AKTIF</span>' : '<span class="badge badge-gray">NONAKTIF</span>'}</td><td>${esc(u.created_at)}</td></tr>`).join("")}</tbody>
         </table>
-      `;
+      ` : `<div class="empty-state">Tidak ada akun pengguna cocok dengan pencarian.</div>`;
     }
+  }
+
+  async function loadMasterTab(tab) {
+    state.currentMasterTab = tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
+
+    if (tab === "transporters") {
+      const data = await api("/api/transporters");
+      state.transporters = data.items || [];
+    } else if (tab === "drivers") {
+      const data = await api("/api/drivers");
+      state.drivers = data.items || [];
+    } else if (tab === "vehicles") {
+      const data = await api("/api/vehicles");
+      state.vehicles = data.items || [];
+    } else if (tab === "users") {
+      const data = await api("/api/users");
+      state.masterUsers = data.items || [];
+    }
+    renderMasterTab(tab);
   }
 
   // --- SETTINGS & BACKUP ---
@@ -788,15 +858,30 @@
   }
 
   // --- AUDIT ---
-  async function loadAudit() {
-    const data = await api("/api/audit");
-    const items = data.items || [];
+  function renderAudit() {
+    const q = ($("audit-q")?.value || "").trim().toLowerCase();
+    const items = (state.auditItems || []).filter((a) => {
+      if (!q) return true;
+      return (
+        (a.username || "").toLowerCase().includes(q) ||
+        (a.action || "").toLowerCase().includes(q) ||
+        (a.entity_type || "").toLowerCase().includes(q) ||
+        String(a.entity_id || "").includes(q) ||
+        (a.note || "").toLowerCase().includes(q)
+      );
+    });
     $("audit-table").innerHTML = items.length ? `
       <table>
         <thead><tr><th>Waktu</th><th>User</th><th>Aksi</th><th>Entitas</th><th>Keterangan</th></tr></thead>
         <tbody>${items.map((a) => `<tr><td>${esc(a.created_at)}</td><td><strong>${esc(a.username)}</strong></td><td><code>${esc(a.action)}</code></td><td>${esc(a.entity_type)} ${a.entity_id ? "#" + a.entity_id : ""}</td><td>${esc(a.note)}</td></tr>`).join("")}</tbody>
       </table>
-    ` : `<div class="empty-state">Belum ada log audit.</div>`;
+    ` : `<div class="empty-state">${q ? "Tidak ada log audit cocok dengan pencarian." : "Belum ada log audit."}</div>`;
+  }
+
+  async function loadAudit() {
+    const data = await api("/api/audit");
+    state.auditItems = data.items || [];
+    renderAudit();
   }
 
   // --- EVENT BINDINGS ---
@@ -1072,6 +1157,51 @@
   });
 
   $("btn-refresh-audit").addEventListener("click", () => loadAudit());
+
+  // Sidebar minimize/expand with persistence
+  const applySidebarState = () => {
+    const collapsed = localStorage.getItem("transportir_sidebar_collapsed") === "true";
+    $("sidebar")?.classList.toggle("collapsed", collapsed);
+  };
+  applySidebarState();
+  $("btn-toggle-sidebar")?.addEventListener("click", () => {
+    const sb = $("sidebar");
+    if (!sb) return;
+    const isCollapsed = sb.classList.toggle("collapsed");
+    localStorage.setItem("transportir_sidebar_collapsed", String(isCollapsed));
+  });
+
+  // Global search in topbar (Enter jumps to Riwayat Log with query)
+  $("global-search-input")?.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const q = e.target.value.trim();
+    $("logs-q").value = q;
+    await goPage("logs");
+  });
+
+  // Page-level search bindings
+  $("quick-inside-q")?.addEventListener("input", renderQuickInside);
+
+  let insideTimer = null;
+  $("btn-search-inside")?.addEventListener("click", () => loadInside());
+  $("inside-q")?.addEventListener("input", () => {
+    clearTimeout(insideTimer);
+    insideTimer = setTimeout(() => loadInside(), 220);
+  });
+  $("inside-q")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadInside(); }
+  });
+
+  $("logs-q")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadLogs(); }
+  });
+  $("bl-q")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadBlocklist(); }
+  });
+
+  $("master-q")?.addEventListener("input", () => renderMasterTab(state.currentMasterTab));
+  $("audit-q")?.addEventListener("input", renderAudit);
 
   // INIT
   startClock();

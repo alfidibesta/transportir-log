@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,3 +186,82 @@ func TestFullWorkflow(t *testing.T) {
 		t.Fatalf("unexpected dashboard stats: %+v", dash.Stats)
 	}
 }
+
+func doMultipartCSV(t *testing.T, h http.Handler, path, filename, content string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	_, _ = fw.Write([]byte(content))
+	_ = mw.Close()
+
+	req := httptest.NewRequest("POST", path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestCSVTemplateAndImport(t *testing.T) {
+	h, _, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+	opCookie := loginAs(t, h, "operator", "operator123")
+
+	// Templates require admin and return CSV with UTF-8 BOM
+	for _, ep := range []string{"/api/blocklist/template/csv", "/api/transporters/template/csv"} {
+		rr := doJSON(t, h, "GET", ep, nil, adminCookie)
+		if rr.Code != http.StatusOK || !bytes.HasPrefix(rr.Body.Bytes(), []byte{0xEF, 0xBB, 0xBF}) {
+			t.Fatalf("template %s failed: status=%d", ep, rr.Code)
+		}
+		rrOp := doJSON(t, h, "GET", ep, nil, opCookie)
+		if rrOp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for operator template %s, got %d", ep, rrOp.Code)
+		}
+	}
+
+	// Import blocklist CSV (comma-delimited, 1 valid + 1 invalid row)
+	blCSV := "Nama Lengkap,Tipe ID,No. Identitas,No. Polisi,Transportir,Kategori,Alasan,Tingkat Risiko,Jenis Blokir,Mulai,Berakhir,Bukti/Catatan\n" +
+		"Import Test Satu,KTP,3201999900001111,B 1111 AAA,PT Import,Pelanggaran K3,Uji coba import,CRITICAL,PERMANENT,2026-12-01,,BA-IMP\n" +
+		",KTP,123,,,,Alasan kosong,HIGH,TEMPORARY,2026-12-01,,\n"
+	rr := doMultipartCSV(t, h, "/api/blocklist/import/csv", "bl.csv", blCSV, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("blocklist import failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var res struct {
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &res)
+	if res.Imported != 1 || res.Skipped != 1 {
+		t.Fatalf("unexpected blocklist import counts: %+v", res)
+	}
+
+	// Import transporters CSV (semicolon-delimited, Excel Indonesia style)
+	trCSV := "Kode;Nama Perusahaan;Contact Person;No. Telepon;Alamat\n" +
+		"TRP-IMP1;PT Excel Indo;Andi;0812000111;Bekasi\n"
+	rr = doMultipartCSV(t, h, "/api/transporters/import/csv", "tr.csv", trCSV, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("transporters import failed: %d %s", rr.Code, rr.Body.String())
+	}
+	res = struct {
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+	}{}
+	_ = json.Unmarshal(rr.Body.Bytes(), &res)
+	if res.Imported != 1 || res.Skipped != 0 {
+		t.Fatalf("unexpected transporter import counts: %+v", res)
+	}
+
+	// Operator cannot import
+	rrOp := doMultipartCSV(t, h, "/api/blocklist/import/csv", "bl.csv", blCSV, opCookie)
+	if rrOp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for operator blocklist import, got %d", rrOp.Code)
+	}
+}
+

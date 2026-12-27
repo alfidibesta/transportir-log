@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
@@ -58,6 +59,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/blocklist/check", s.requireAuth(s.handleBlocklistCheck))
 	s.mux.HandleFunc("GET /api/blocklist", s.requireAuth(s.handleListBlocklist))
 	s.mux.HandleFunc("GET /api/blocklist/export/csv", s.requireAuth(s.handleExportBlocklistCSV))
+	s.mux.HandleFunc("GET /api/blocklist/template/csv", s.requireAdmin(s.handleTemplateBlocklistCSV))
+	s.mux.HandleFunc("POST /api/blocklist/import/csv", s.requireAdmin(s.handleImportBlocklistCSV))
 	s.mux.HandleFunc("POST /api/blocklist", s.requireAdmin(s.handleCreateBlocklist))
 	s.mux.HandleFunc("PUT /api/blocklist/{id}", s.requireAdmin(s.handleUpdateBlocklist))
 	s.mux.HandleFunc("POST /api/blocklist/{id}/lift", s.requireAdmin(s.handleLiftBlocklist))
@@ -70,6 +73,8 @@ func (s *Server) routes() {
 
 	// Master Data
 	s.mux.HandleFunc("GET /api/transporters", s.requireAuth(s.handleListTransporters))
+	s.mux.HandleFunc("GET /api/transporters/template/csv", s.requireAdmin(s.handleTemplateTransportersCSV))
+	s.mux.HandleFunc("POST /api/transporters/import/csv", s.requireAdmin(s.handleImportTransportersCSV))
 	s.mux.HandleFunc("POST /api/transporters", s.requireAdmin(s.handleCreateTransporter))
 	s.mux.HandleFunc("PUT /api/transporters/{id}", s.requireAdmin(s.handleUpdateTransporter))
 	s.mux.HandleFunc("DELETE /api/transporters/{id}", s.requireAdmin(s.handleDeleteTransporter))
@@ -600,6 +605,167 @@ func (s *Server) handleExportBlocklistCSV(w http.ResponseWriter, r *http.Request
 	cw.Flush()
 }
 
+func readUploadedCSV(r *http.Request) ([][]string, error) {
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		return nil, fmt.Errorf("gagal membaca file upload CSV")
+	}
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		return nil, fmt.Errorf("file CSV wajib dipilih")
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, 10<<20))
+	if err != nil {
+		return nil, fmt.Errorf("gagal membaca isi file CSV")
+	}
+	// Strip UTF-8 BOM if present
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+
+	// Detect delimiter (Excel Windows Indonesia often exports semicolon-delimited CSV)
+	firstLine := raw
+	if idx := bytes.IndexByte(raw, '\n'); idx >= 0 {
+		firstLine = raw[:idx]
+	}
+	comma := ','
+	if bytes.Count(firstLine, []byte(";")) > bytes.Count(firstLine, []byte(",")) {
+		comma = ';'
+	}
+
+	cr := csv.NewReader(bytes.NewReader(raw))
+	cr.Comma = comma
+	cr.FieldsPerRecord = -1
+	cr.TrimLeadingSpace = true
+	rows, err := cr.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("format CSV tidak valid: %v", err)
+	}
+	return rows, nil
+}
+
+func csvCell(row []string, idx int) string {
+	if idx < 0 || idx >= len(row) {
+		return ""
+	}
+	return strings.TrimSpace(row[idx])
+}
+
+func (s *Server) handleTemplateBlocklistCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="template-import-blocklist.csv"`)
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{
+		"Nama Lengkap", "Tipe ID", "No. Identitas", "No. Polisi", "Transportir",
+		"Kategori", "Alasan", "Tingkat Risiko", "Jenis Blokir", "Mulai", "Berakhir", "Bukti/Catatan",
+	})
+	_ = cw.Write([]string{
+		"Contoh Budi Santoso", "KTP", "3201010101900001", "B1234XYZ", "PT Contoh Transport",
+		"Pelanggaran K3", "Tidak memakai APD saat bongkar muat", "HIGH", "TEMPORARY",
+		time.Now().Format("2006-01-02"), time.Now().AddDate(0, 1, 0).Format("2006-01-02"), "BA-001/2026",
+	})
+	cw.Flush()
+}
+
+func (s *Server) handleImportBlocklistCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := readUploadedCSV(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if len(rows) <= 1 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "File CSV kosong atau hanya berisi header."})
+		return
+	}
+
+	imported := 0
+	skipped := 0
+	errs := make([]string, 0)
+	today := time.Now().Format("2006-01-02")
+
+	for i := 1; i < len(rows); i++ {
+		row := rows[i]
+		if len(row) == 0 || (len(row) == 1 && strings.TrimSpace(row[0]) == "") {
+			continue
+		}
+		fullName := csvCell(row, 0)
+		idType := csvCell(row, 1)
+		idNumber := db.NormalizeID(csvCell(row, 2))
+		plateNumber := db.NormalizePlate(csvCell(row, 3))
+		transporterName := csvCell(row, 4)
+		category := csvCell(row, 5)
+		reason := csvCell(row, 6)
+		severity := strings.ToUpper(csvCell(row, 7))
+		blockType := strings.ToUpper(csvCell(row, 8))
+		startDate := csvCell(row, 9)
+		endDate := csvCell(row, 10)
+		evidenceNote := csvCell(row, 11)
+
+		if fullName == "" || category == "" || reason == "" {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: Nama Lengkap, Kategori, dan Alasan wajib diisi.", i+1))
+			}
+			continue
+		}
+		if idType == "" {
+			idType = "KTP"
+		}
+		switch severity {
+		case "CRITICAL", "HIGH", "MEDIUM", "LOW":
+		default:
+			severity = "HIGH"
+		}
+		switch blockType {
+		case "PERMANENT", "TEMPORARY":
+		default:
+			blockType = "PERMANENT"
+		}
+		if startDate == "" {
+			startDate = today
+		}
+		if blockType == "PERMANENT" {
+			endDate = ""
+		} else if endDate == "" {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: Tanggal Berakhir wajib diisi untuk blokir TEMPORARY.", i+1))
+			}
+			continue
+		}
+
+		status := "ACTIVE"
+		if blockType == "TEMPORARY" && endDate < today {
+			status = "EXPIRED"
+		}
+
+		_, err := s.store.DB().Exec(`
+			INSERT INTO blocklist (full_name, id_type, id_number, plate_number, transporter_name, category, reason, severity, block_type, start_date, end_date, status, evidence_note, created_by)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, fullName, idType, idNumber, plateNumber, transporterName, category, reason, severity, blockType, startDate, endDate, status, evidenceNote, sess.UserID)
+		if err != nil {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: gagal menyimpan (%v).", i+1, err))
+			}
+			continue
+		}
+		imported++
+	}
+
+	s.store.WriteAudit(sess.UserID, sess.Username, "IMPORT_BLOCKLIST", "BLOCKLIST", 0, nil,
+		map[string]any{"imported": imported, "skipped": skipped},
+		fmt.Sprintf("Import CSV blocklist: %d berhasil, %d dilewati", imported, skipped))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"imported": imported,
+		"skipped":  skipped,
+		"errors":   errs,
+	})
+}
+
 // --- ACCESS LOGS ---
 
 type LogEntry struct {
@@ -988,6 +1154,89 @@ func (s *Server) handleListTransporters(w http.ResponseWriter, r *http.Request, 
 		list = append(list, t)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleTemplateTransportersCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="template-import-transportir.csv"`)
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"Kode", "Nama Perusahaan", "Contact Person", "No. Telepon", "Alamat"})
+	_ = cw.Write([]string{"TRP-101", "PT Contoh Armada Nusantara", "Bapak Andi", "081234567890", "Jl. Industri Raya No. 12, Bekasi"})
+	cw.Flush()
+}
+
+func (s *Server) handleImportTransportersCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	rows, err := readUploadedCSV(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if len(rows) <= 1 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "File CSV kosong atau hanya berisi header."})
+		return
+	}
+
+	imported := 0
+	skipped := 0
+	errs := make([]string, 0)
+
+	for i := 1; i < len(rows); i++ {
+		row := rows[i]
+		if len(row) == 0 || (len(row) == 1 && strings.TrimSpace(row[0]) == "") {
+			continue
+		}
+		code := strings.ToUpper(csvCell(row, 0))
+		name := csvCell(row, 1)
+		contact := csvCell(row, 2)
+		phone := csvCell(row, 3)
+		address := csvCell(row, 4)
+
+		if name == "" {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: Nama Perusahaan wajib diisi.", i+1))
+			}
+			continue
+		}
+		if code == "" {
+			code = fmt.Sprintf("TRP-%03d-%d", time.Now().Unix()%1000, i)
+		}
+
+		res, err := s.store.DB().Exec(`
+			INSERT INTO transporters (code, name, contact_person, phone, address, is_active)
+			VALUES (?, ?, ?, ?, ?, 1)
+			ON CONFLICT(code) DO NOTHING
+		`, code, name, contact, phone, address)
+		if err != nil {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: gagal menyimpan (%v).", i+1, err))
+			}
+			continue
+		}
+		aff, _ := res.RowsAffected()
+		if aff == 0 {
+			skipped++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: kode %s sudah ada (dilewati).", i+1, code))
+			}
+			continue
+		}
+		imported++
+	}
+
+	s.store.WriteAudit(sess.UserID, sess.Username, "IMPORT_TRANSPORTERS", "TRANSPORTER", 0, nil,
+		map[string]any{"imported": imported, "skipped": skipped},
+		fmt.Sprintf("Import CSV transportir: %d berhasil, %d dilewati", imported, skipped))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"imported": imported,
+		"skipped":  skipped,
+		"errors":   errs,
+	})
 }
 
 func (s *Server) handleCreateTransporter(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

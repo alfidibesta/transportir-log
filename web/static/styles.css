@@ -744,3 +744,82 @@ tr:hover td { background: var(--surface-hover); }
 
 .backup-summary p { margin-bottom: 8px; font-size: 13px; }
 .empty-state { padding: 20px; text-align: center; color: var(--muted); font-size: 13px; }
+
+.card-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* PAGINATION */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.pager-info { font-weight: 500; }
+
+.pager-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pager-controls select {
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.pager-page {
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 4px;
+}
+
+.pager-controls .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* TUTORIAL / PANDUAN */
+.tutorial-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.tutorial-card-danger {
+  border-left: 3px solid var(--danger);
+}
+
+.tutorial-card-warn {
+  border-left: 3px solid var(--orange);
+}
+
+.tutorial-steps,
+.tutorial-list {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.tutorial-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+

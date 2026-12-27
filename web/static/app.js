@@ -9,11 +9,76 @@
     drivers: [],
     vehicles: [],
     quickInsideItems: [],
+    insideItems: [],
+    logItems: [],
+    blocklistItems: [],
     masterUsers: [],
     auditItems: [],
     blockMatches: [],
     pendingCheckInPayload: null,
+    pager: {
+      inside: { page: 1, size: 10 },
+      logs: { page: 1, size: 25 },
+      blocklist: { page: 1, size: 10 },
+      transporters: { page: 1, size: 10 },
+      drivers: { page: 1, size: 10 },
+      vehicles: { page: 1, size: 10 },
+      users: { page: 1, size: 10 },
+      audit: { page: 1, size: 25 },
+    },
   };
+
+  function paginateSlice(items, key) {
+    const p = state.pager[key];
+    const total = items.length;
+    const totalPages = Math.max(1, Math.ceil(total / p.size));
+    if (p.page > totalPages) p.page = totalPages;
+    if (p.page < 1) p.page = 1;
+    const start = (p.page - 1) * p.size;
+    return { rows: items.slice(start, start + p.size), total, totalPages, page: p.page, size: p.size, start };
+  }
+
+  function renderPager(pagerElId, key, info, onChange) {
+    const el = $(pagerElId);
+    if (!el) return;
+    if (info.total === 0) {
+      el.innerHTML = "";
+      return;
+    }
+    const from = info.start + 1;
+    const to = Math.min(info.start + info.size, info.total);
+    el.innerHTML = `
+      <span class="pager-info">Menampilkan ${from}&ndash;${to} dari ${info.total} data</span>
+      <div class="pager-controls">
+        <label style="display:inline-flex;align-items:center;gap:6px;">
+          <span>Baris:</span>
+          <select class="pager-size">
+            ${[10, 25, 50, 100].map((s) => `<option value="${s}" ${info.size === s ? "selected" : ""}>${s}</option>`).join("")}
+          </select>
+        </label>
+        <button type="button" class="btn btn-outline btn-sm pager-prev" ${info.page <= 1 ? "disabled" : ""}>&laquo; Sebelumnya</button>
+        <span class="pager-page">Hal ${info.page} / ${info.totalPages}</span>
+        <button type="button" class="btn btn-outline btn-sm pager-next" ${info.page >= info.totalPages ? "disabled" : ""}>Berikutnya &raquo;</button>
+      </div>
+    `;
+    el.querySelector(".pager-size")?.addEventListener("change", (e) => {
+      state.pager[key].size = Number(e.target.value) || 10;
+      state.pager[key].page = 1;
+      onChange();
+    });
+    el.querySelector(".pager-prev")?.addEventListener("click", () => {
+      if (state.pager[key].page > 1) {
+        state.pager[key].page--;
+        onChange();
+      }
+    });
+    el.querySelector(".pager-next")?.addEventListener("click", () => {
+      if (state.pager[key].page < info.totalPages) {
+        state.pager[key].page++;
+        onChange();
+      }
+    });
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -130,6 +195,7 @@
     master: ["Master Data", "Kelola transportir, supir, kendaraan, dan akun pengguna"],
     settings: ["Backup & Pengaturan", "Konfigurasi pos gerbang, jadwal auto-backup, dan restore database"],
     audit: ["Audit Trail", "Catatan lengkap seluruh perubahan data sensitif dan override admin"],
+    tutorial: ["Tutorial & Panduan", "Panduan lengkap penggunaan harian, blocklist, import CSV, pagination, dan backup"],
   };
 
   async function goPage(page) {
@@ -419,33 +485,35 @@
     });
   }
 
+  function renderInsidePage() {
+    const info = paginateSlice(state.insideItems || [], "inside");
+    $("inside-table").innerHTML = renderInsideTable(info.rows, false);
+    bindCheckoutButtons($("inside-table"));
+    renderPager("inside-pager", "inside", info, renderInsidePage);
+  }
+
   async function loadInside() {
     const q = ($("inside-q")?.value || "").trim();
-    const params = new URLSearchParams({ status: "ACTIVE_INSIDE", limit: "200" });
+    const params = new URLSearchParams({ status: "ACTIVE_INSIDE", limit: "500" });
     if (q) params.set("q", q);
     const data = await api(`/api/logs?${params.toString()}`);
-    $("inside-table").innerHTML = renderInsideTable(data.items || [], false);
-    bindCheckoutButtons($("inside-table"));
+    state.insideItems = data.items || [];
+    state.pager.inside.page = 1;
+    renderInsidePage();
     if (!q) {
-      $("nav-inside-badge").textContent = (data.items || []).length;
+      $("nav-inside-badge").textContent = state.insideItems.length;
     }
   }
 
   // --- LOGS ---
-  async function loadLogs() {
-    const params = new URLSearchParams({
-      q: $("logs-q").value.trim(),
-      status: $("logs-status").value,
-      from: $("logs-from").value,
-      to: $("logs-to").value,
-      limit: "300",
-    });
-    const data = await api(`/api/logs?${params.toString()}`);
-    const items = data.items || [];
+  function renderLogsPage() {
+    const items = state.logItems || [];
     if (items.length === 0) {
       $("logs-table").innerHTML = `<div class="empty-state">Tidak ada data log sesuai filter.</div>`;
+      $("logs-pager").innerHTML = "";
       return;
     }
+    const info = paginateSlice(items, "logs");
     $("logs-table").innerHTML = `
       <table>
         <thead>
@@ -460,7 +528,7 @@
           </tr>
         </thead>
         <tbody>
-          ${items.map((r) => `
+          ${info.rows.map((r) => `
             <tr>
               <td><code>${esc(r.log_code)}</code></td>
               <td>${statusBadge(r.status)}</td>
@@ -481,23 +549,32 @@
         </tbody>
       </table>
     `;
+    renderPager("logs-pager", "logs", info, renderLogsPage);
+  }
+
+  async function loadLogs() {
+    const params = new URLSearchParams({
+      q: $("logs-q").value.trim(),
+      status: $("logs-status").value,
+      from: $("logs-from").value,
+      to: $("logs-to").value,
+      limit: "1000",
+    });
+    const data = await api(`/api/logs?${params.toString()}`);
+    state.logItems = data.items || [];
+    state.pager.logs.page = 1;
+    renderLogsPage();
   }
 
   // --- BLOCKLIST ---
-  async function loadBlocklist() {
-    const params = new URLSearchParams({
-      q: $("bl-q").value.trim(),
-      status: $("bl-status").value,
-      severity: $("bl-severity").value,
-    });
-    const data = await api(`/api/blocklist?${params.toString()}`);
-    const items = data.items || [];
-    const activeCount = items.filter((i) => i.status === "ACTIVE").length;
-    if ($("bl-status").value === "ACTIVE") $("nav-block-badge").textContent = activeCount;
+  function renderBlocklistPage() {
+    const items = state.blocklistItems || [];
     if (items.length === 0) {
       $("blocklist-table").innerHTML = `<div class="empty-state">Tidak ada data blocklist sesuai filter.</div>`;
+      $("blocklist-pager").innerHTML = "";
       return;
     }
+    const info = paginateSlice(items, "blocklist");
     const isAdmin = state.user.role === "ADMIN";
     $("blocklist-table").innerHTML = `
       <table>
@@ -513,14 +590,14 @@
           </tr>
         </thead>
         <tbody>
-          ${items.map((b) => `
+          ${info.rows.map((b) => `
             <tr>
               <td><strong>${esc(b.full_name)}</strong><br/><span class="muted">${esc(b.id_type)}: ${esc(b.id_number || "-")}</span></td>
               <td><strong>${esc(b.plate_number || "-")}</strong><br/><span class="muted">${esc(b.transporter_name || "-")}</span></td>
               <td>
                 <strong>${esc(b.category)}</strong><br/>
                 <span>${esc(b.reason)}</span>
-                ${b.lifted_reason ? `<div class="muted" style="color:#059669;">Dicabut (${esc(b.lifted_by_name)}): ${esc(b.lifted_reason)}</div>` : ""}
+                ${b.lifted_reason ? `<div class="muted" style="color:#0f7b0f;">Dicabut (${esc(b.lifted_by_name)}): ${esc(b.lifted_reason)}</div>` : ""}
               </td>
               <td>${statusBadge(b.severity)}</td>
               <td>${esc(b.block_type === "PERMANENT" ? "Permanen" : "Sementara")}<br/><span class="muted">${esc(b.start_date)}${b.end_date ? " s/d " + esc(b.end_date) : ""}</span></td>
@@ -550,6 +627,21 @@
         btn.addEventListener("click", () => openLiftModal(btn.dataset.id, btn.dataset.name));
       });
     }
+    renderPager("blocklist-pager", "blocklist", info, renderBlocklistPage);
+  }
+
+  async function loadBlocklist() {
+    const params = new URLSearchParams({
+      q: $("bl-q").value.trim(),
+      status: $("bl-status").value,
+      severity: $("bl-severity").value,
+    });
+    const data = await api(`/api/blocklist?${params.toString()}`);
+    state.blocklistItems = data.items || [];
+    const activeCount = state.blocklistItems.filter((i) => i.status === "ACTIVE").length;
+    if ($("bl-status").value === "ACTIVE") $("nav-block-badge").textContent = activeCount;
+    state.pager.blocklist.page = 1;
+    renderBlocklistPage();
   }
 
   function openModal(title, html) {
@@ -706,11 +798,12 @@
           (t.address || "").toLowerCase().includes(q)
         );
       });
+      const info = paginateSlice(items, "transporters");
       $("transporters-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Kode</th><th>Nama Perusahaan</th><th>Kontak / HP</th><th>Alamat</th>${isAdmin ? "<th>Aksi</th>" : ""}</tr></thead>
           <tbody>
-            ${items.map((t) => `
+            ${info.rows.map((t) => `
               <tr>
                 <td><code>${esc(t.code)}</code></td>
                 <td><strong>${esc(t.name)}</strong></td>
@@ -722,6 +815,7 @@
           </tbody>
         </table>
       ` : `<div class="empty-state">${q ? "Tidak ada transportir cocok dengan pencarian." : "Belum ada data transportir."}</div>`;
+      renderPager("transporters-pager", "transporters", info, () => renderMasterTab("transporters"));
 
       if (isAdmin) {
         $("transporters-table").querySelectorAll(".btn-del-tr").forEach((btn) => {
@@ -743,12 +837,14 @@
           (d.transporter_name || "").toLowerCase().includes(q)
         );
       });
+      const info = paginateSlice(items, "drivers");
       $("drivers-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Nama Lengkap</th><th>Tipe &amp; No. ID</th><th>No. HP</th><th>Transportir</th></tr></thead>
-          <tbody>${items.map((d) => `<tr><td><strong>${esc(d.full_name)}</strong></td><td>${esc(d.id_type)}: ${esc(d.id_number)}</td><td>${esc(d.phone || "-")}</td><td>${esc(d.transporter_name || "-")}</td></tr>`).join("")}</tbody>
+          <tbody>${info.rows.map((d) => `<tr><td><strong>${esc(d.full_name)}</strong></td><td>${esc(d.id_type)}: ${esc(d.id_number)}</td><td>${esc(d.phone || "-")}</td><td>${esc(d.transporter_name || "-")}</td></tr>`).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">${q ? "Tidak ada supir cocok dengan pencarian." : "Belum ada data supir."}</div>`;
+      renderPager("drivers-pager", "drivers", info, () => renderMasterTab("drivers"));
     } else if (tab === "vehicles") {
       const items = (state.vehicles || []).filter((v) => {
         if (!q) return true;
@@ -758,12 +854,14 @@
           (v.transporter_name || "").toLowerCase().includes(q)
         );
       });
+      const info = paginateSlice(items, "vehicles");
       $("vehicles-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>No. Polisi</th><th>Jenis Armada</th><th>Transportir</th></tr></thead>
-          <tbody>${items.map((v) => `<tr><td><strong>${esc(v.plate_number)}</strong></td><td>${esc(v.vehicle_type)}</td><td>${esc(v.transporter_name || "-")}</td></tr>`).join("")}</tbody>
+          <tbody>${info.rows.map((v) => `<tr><td><strong>${esc(v.plate_number)}</strong></td><td>${esc(v.vehicle_type)}</td><td>${esc(v.transporter_name || "-")}</td></tr>`).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">${q ? "Tidak ada kendaraan cocok dengan pencarian." : "Belum ada data kendaraan."}</div>`;
+      renderPager("vehicles-pager", "vehicles", info, () => renderMasterTab("vehicles"));
     } else if (tab === "users") {
       const items = (state.masterUsers || []).filter((u) => {
         if (!q) return true;
@@ -773,17 +871,20 @@
           (u.role || "").toLowerCase().includes(q)
         );
       });
+      const info = paginateSlice(items, "users");
       $("users-table").innerHTML = items.length ? `
         <table>
           <thead><tr><th>Username</th><th>Nama Lengkap</th><th>Role</th><th>Status</th><th>Dibuat</th></tr></thead>
-          <tbody>${items.map((u) => `<tr><td><code>${esc(u.username)}</code></td><td>${esc(u.full_name)}</td><td>${esc(u.role)}</td><td>${u.is_active ? '<span class="badge badge-green">AKTIF</span>' : '<span class="badge badge-gray">NONAKTIF</span>'}</td><td>${esc(u.created_at)}</td></tr>`).join("")}</tbody>
+          <tbody>${info.rows.map((u) => `<tr><td><code>${esc(u.username)}</code></td><td>${esc(u.full_name)}</td><td>${esc(u.role)}</td><td>${u.is_active ? '<span class="badge badge-green">AKTIF</span>' : '<span class="badge badge-gray">NONAKTIF</span>'}</td><td>${esc(u.created_at)}</td></tr>`).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">Tidak ada akun pengguna cocok dengan pencarian.</div>`;
+      renderPager("users-pager", "users", info, () => renderMasterTab("users"));
     }
   }
 
   async function loadMasterTab(tab) {
     state.currentMasterTab = tab;
+    state.pager[tab].page = 1;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${tab}`));
 
@@ -1200,8 +1301,59 @@
     if (e.key === "Enter") { e.preventDefault(); loadBlocklist(); }
   });
 
-  $("master-q")?.addEventListener("input", () => renderMasterTab(state.currentMasterTab));
-  $("audit-q")?.addEventListener("input", renderAudit);
+  $("master-q")?.addEventListener("input", () => {
+    state.pager[state.currentMasterTab].page = 1;
+    renderMasterTab(state.currentMasterTab);
+  });
+  $("audit-q")?.addEventListener("input", () => {
+    state.pager.audit.page = 1;
+    renderAudit();
+  });
+
+  // CSV Template & Import helpers
+  async function handleCSVImport(inputEl, endpoint, label, onSuccess) {
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await api(endpoint, { method: "POST", body: fd });
+      const msg = `Import ${label}: ${res.imported} berhasil, ${res.skipped} dilewati.`;
+      toast(msg, res.skipped > 0 ? "info" : "success");
+      if (res.errors && res.errors.length > 0) {
+        openModal(`Hasil Import ${label}`, `
+          <p class="mb-12"><strong>${esc(msg)}</strong></p>
+          <p class="muted mb-12">Detail baris yang dilewati:</p>
+          <ul style="padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px;">
+            ${res.errors.map((err) => `<li>${esc(err)}</li>`).join("")}
+          </ul>
+          <div class="form-actions" style="margin-top:16px;">
+            <button type="button" class="btn btn-primary" onclick="document.getElementById('btn-close-modal-form').click()">Tutup</button>
+          </div>
+        `);
+      }
+      await onSuccess();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      inputEl.value = "";
+    }
+  }
+
+  $("btn-template-bl")?.addEventListener("click", () => { window.location.href = "/api/blocklist/template/csv"; });
+  $("import-bl-input")?.addEventListener("change", (e) => {
+    handleCSVImport(e.target, "/api/blocklist/import/csv", "Blocklist", async () => {
+      await loadBlocklist();
+      await loadDashboard();
+    });
+  });
+
+  $("btn-template-tr")?.addEventListener("click", () => { window.location.href = "/api/transporters/template/csv"; });
+  $("import-tr-input")?.addEventListener("change", (e) => {
+    handleCSVImport(e.target, "/api/transporters/import/csv", "Transportir", async () => {
+      await loadMasterTab("transporters");
+    });
+  });
 
   // INIT
   startClock();

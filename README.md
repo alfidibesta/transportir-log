@@ -21,7 +21,10 @@ Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen l
   - Retention otomatis menghapus file backup terlama (default simpan 30 file terakhir).
   - Folder tujuan backup dapat diarahkan ke drive lain / USB / folder cloud-sync (mis. `D:\BackupTransportir`).
   - Restore database otomatis membuat backup pengaman (`pre-restore`) sebelum menimpa database aktif.
-- **Export CSV/Excel:** Dilengkapi UTF-8 BOM sehingga langsung rapi saat dibuka di Microsoft Excel Windows.
+- **Export & Import CSV/Excel (+ Template):**
+  - Export laporan log & blocklist dilengkapi UTF-8 BOM sehingga langsung rapi saat dibuka di Microsoft Excel Windows.
+  - Admin dapat mengunduh **Template CSV** dan melakukan **Import CSV** massal untuk **Blocklist Orang** dan **Perusahaan Transportir** (mendukung pemisah `,` maupun `;` dari Excel Indonesia).
+- **Antarmuka Modern WinUI 3 Terang:** Sidebar menu dapat di-minimize/expand, dilengkapi **Global Search** di topbar, pencarian di setiap halaman, **Pagination** di seluruh tabel data (`10 / 25 / 50 / 100` baris/halaman), serta halaman **Tutorial / Panduan** langsung di dalam aplikasi.
 
 ---
 
@@ -91,16 +94,18 @@ C:\Apps\TransportirLog\
 - **Ubah Data:** Klik **Edit** pada baris yang diinginkan.
 - **Cabut Blokir (Unblock):** Klik **Cabut Blokir** dan wajib isi alasan. Data tidak hilang — status berubah menjadi `DICABUT` dan tercatat di **Audit Trail**.
 - **Export Blocklist:** Klik **Export CSV** untuk arsip Excel.
+- **Import Massal Blocklist (Admin):** Klik **Template CSV** untuk mengunduh contoh format, isi di Excel, lalu klik **Import CSV**.
 
 ### 4. Mengelola Akun & Master Data
-- **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/hapus oleh Admin).
+- **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/hapus/import CSV massal + **Template CSV** oleh Admin).
 - **Supir & Kendaraan:** Terisi otomatis setiap ada Check-In baru.
 - **Akun Pengguna:** Menu **Master Data → Akun Pengguna** (khusus Admin) untuk menambah akun operator pos atau admin baru.
 
-### 5. Export Laporan Harian / Bulanan
-1. Buka menu **Riwayat Log**.
-2. Atur filter **Status**, **Dari Tanggal**, **Sampai Tanggal**, atau kata kunci (plat, NIK, supir, DO).
-3. Klik **Export CSV/Excel** — file `.csv` (UTF-8 BOM) akan terunduh dan siap dibuka rapi di Microsoft Excel.
+### 5. Export Laporan, Pencarian, Pagination & Tutorial
+1. **Export Laporan Harian / Bulanan:** Buka menu **Riwayat Log**, atur filter (**Status**, **Dari Tanggal**, **Sampai Tanggal**, atau kata kunci), lalu klik **Export CSV/Excel** (UTF-8 BOM).
+2. **Pencarian Cepat & Sidebar:** Gunakan **Global Search** di topbar (tekan `Enter` untuk langsung mencari di **Riwayat Log**) atau kolom pencarian di masing-masing halaman. Klik ikon garis tiga (`≡`) di sudut kiri atas untuk minimize/expand sidebar.
+3. **Pagination Tabel:** Semua tabel data (**Sedang di Dalam**, **Riwayat Log**, **Blocklist**, **Master Data**, dan **Audit Trail**) dilengkapi pilihan jumlah baris per halaman (`10 / 25 / 50 / 100`) serta tombol navigasi **Sebelumnya / Berikutnya**.
+4. **Tutorial di Dalam Aplikasi:** Operator maupun Admin dapat membuka menu **Tutorial / Panduan** di sidebar kapan saja untuk melihat alur kerja harian, penanganan blocklist/override, panduan import CSV, dan backup/restore.
 
 ### 6. Cara Update Versi Aplikasi (`.exe` Baru)
 Data Anda aman karena terpisah di folder `data/` dan `backups/`:

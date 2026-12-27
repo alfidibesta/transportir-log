@@ -107,6 +107,12 @@
             <span class="nav-label">Audit Trail</span>
           </span>
         </button>
+        <button class="nav-item" data-page="tutorial" title="Tutorial / Panduan">
+          <span class="nav-item-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+            <span class="nav-label">Tutorial / Panduan</span>
+          </span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -317,6 +323,7 @@
             <button id="btn-search-inside" class="btn btn-primary">Cari</button>
           </div>
           <div id="inside-table" class="table-wrap"></div>
+          <div id="inside-pager" class="pager"></div>
         </div>
       </section>
 
@@ -338,6 +345,7 @@
             <button id="btn-export-logs" class="btn btn-outline">Export CSV/Excel</button>
           </div>
           <div id="logs-table" class="table-wrap"></div>
+          <div id="logs-pager" class="pager"></div>
         </div>
       </section>
 
@@ -361,9 +369,13 @@
             </select>
             <button id="btn-filter-bl" class="btn btn-outline">Cari</button>
             <button id="btn-export-bl" class="btn btn-outline">Export CSV</button>
+            <button id="btn-template-bl" class="btn btn-outline admin-only">Template CSV</button>
+            <label for="import-bl-input" class="btn btn-outline admin-only" style="cursor:pointer;">Import CSV</label>
+            <input id="import-bl-input" type="file" accept=".csv,text/csv" class="hidden" />
             <button id="btn-add-bl" class="btn btn-danger admin-only">+ Tambah Blocklist</button>
           </div>
           <div id="blocklist-table" class="table-wrap"></div>
+          <div id="blocklist-pager" class="pager"></div>
         </div>
       </section>
 
@@ -385,19 +397,27 @@
         <div id="tab-transporters" class="tab-pane active card">
           <div class="card-head">
             <h3>Daftar Perusahaan Transportir</h3>
-            <button id="btn-add-transporter" class="btn btn-primary btn-sm admin-only">+ Tambah Transportir</button>
+            <div class="card-head-actions">
+              <button id="btn-template-tr" class="btn btn-outline btn-sm admin-only">Template CSV</button>
+              <label for="import-tr-input" class="btn btn-outline btn-sm admin-only" style="cursor:pointer;">Import CSV</label>
+              <input id="import-tr-input" type="file" accept=".csv,text/csv" class="hidden" />
+              <button id="btn-add-transporter" class="btn btn-primary btn-sm admin-only">+ Tambah Transportir</button>
+            </div>
           </div>
           <div id="transporters-table" class="table-wrap"></div>
+          <div id="transporters-pager" class="pager"></div>
         </div>
 
         <div id="tab-drivers" class="tab-pane card hidden">
           <div class="card-head"><h3>Daftar Supir (Otomatis dari Log Check-In)</h3></div>
           <div id="drivers-table" class="table-wrap"></div>
+          <div id="drivers-pager" class="pager"></div>
         </div>
 
         <div id="tab-vehicles" class="tab-pane card hidden">
           <div class="card-head"><h3>Daftar Kendaraan (Otomatis dari Log Check-In)</h3></div>
           <div id="vehicles-table" class="table-wrap"></div>
+          <div id="vehicles-pager" class="pager"></div>
         </div>
 
         <div id="tab-users" class="tab-pane card hidden">
@@ -406,6 +426,7 @@
             <button id="btn-add-user" class="btn btn-primary btn-sm">+ Tambah Akun</button>
           </div>
           <div id="users-table" class="table-wrap"></div>
+          <div id="users-pager" class="pager"></div>
         </div>
       </section>
 
@@ -484,6 +505,78 @@
             </div>
           </div>
           <div id="audit-table" class="table-wrap"></div>
+          <div id="audit-pager" class="pager"></div>
+        </div>
+      </section>
+
+      <!-- PAGE: TUTORIAL / PANDUAN -->
+      <section id="page-tutorial" class="page">
+        <div class="tutorial-grid">
+          <div class="card">
+            <div class="card-head"><h3>1. Alur Kerja Harian Pos Gerbang</h3><span class="badge badge-blue">Operator &amp; Admin</span></div>
+            <ol class="tutorial-steps">
+              <li>Buka menu <strong>Check-In / Keluar</strong>.</li>
+              <li>Isi <strong>Perusahaan Transportir</strong>, <strong>No. Polisi</strong>, <strong>No. KTP/SIM (NIK)</strong>, dan <strong>Nama Supir</strong>. Sistem akan mengecek daftar blocklist secara otomatis saat mengetik.</li>
+              <li>Jika aman, klik <strong>Simpan Check-In</strong>. Kendaraan akan muncul di daftar <strong>Sedang di Dalam</strong>.</li>
+              <li>Saat kendaraan selesai dan meninggalkan area, klik tombol <strong>Check-Out</strong> dari panel <em>Check-Out Cepat</em> atau halaman <strong>Sedang di Dalam</strong>.</li>
+            </ol>
+          </div>
+
+          <div class="card tutorial-card-danger">
+            <div class="card-head"><h3>2. Peringatan Blocklist &amp; Override Admin</h3><span class="badge badge-red">Keamanan</span></div>
+            <ol class="tutorial-steps">
+              <li>Jika NIK/SIM, No. Polisi, atau nama supir cocok dengan <strong>Blocklist Aktif</strong>, modal peringatan merah akan muncul otomatis.</li>
+              <li><strong>Tolak Masuk &amp; Catat Log</strong>: mencatat percobaan masuk sebagai <code>DENIED_BLOCKED</code> di Riwayat Log &amp; Audit Trail.</li>
+              <li><strong>Override Admin</strong>: hanya jika ada izin resmi. Wajib memasukkan <strong>username &amp; password Admin</strong> serta <strong>alasan override</strong>. Status tercatat sebagai <code>OVERRIDE_ADMIN</code>.</li>
+              <li>Untuk mencabut blokir, Admin dapat klik <strong>Cabut Blokir</strong> di menu <strong>Blocklist Orang</strong> (riwayat tetap tersimpan sebagai <code>DICABUT</code>).</li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>3. Import Data CSV &amp; Template</h3><span class="badge badge-amber">Khusus Admin</span></div>
+            <ol class="tutorial-steps">
+              <li>Buka <strong>Blocklist Orang</strong> atau <strong>Master Data &rarr; Perusahaan Transportir</strong>.</li>
+              <li>Klik tombol <strong>Template CSV</strong> untuk mengunduh contoh file dengan format kolom yang sesuai (siap dibuka di Microsoft Excel).</li>
+              <li>Isi data pada Excel/spreadsheet lalu simpan sebagai <strong>CSV UTF-8</strong> (pemisah koma <code>,</code> maupun titik koma <code>;</code> keduanya didukung otomatis).</li>
+              <li>Klik <strong>Import CSV</strong> dan pilih file Anda. Sistem akan menampilkan jumlah data berhasil dan dilewati beserta catatan baris yang perlu diperbaiki.</li>
+            </ol>
+            <div class="tutorial-actions">
+              <button type="button" class="btn btn-outline btn-sm" data-goto="blocklist">Buka Blocklist</button>
+              <button type="button" class="btn btn-outline btn-sm" data-goto="master">Buka Master Data</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>4. Pencarian Cepat, Filter &amp; Pagination</h3><span class="badge badge-blue">Navigasi</span></div>
+            <ul class="tutorial-list">
+              <li><strong>Global Search (Topbar):</strong> Ketik plat, supir, NIK, atau DO lalu tekan <code>Enter</code> dari halaman mana saja untuk langsung mencari di <strong>Riwayat Log</strong>.</li>
+              <li><strong>Sidebar Collapsible:</strong> Klik ikon garis tiga (<code>&equiv;</code>) di sudut kiri atas sidebar untuk mengecilkan atau memperbesar menu.</li>
+              <li><strong>Pagination Tabel:</strong> Di bagian bawah setiap tabel data (Sedang di Dalam, Riwayat Log, Blocklist, Master Data, dan Audit Trail), Anda dapat memilih jumlah baris per halaman (<code>10 / 25 / 50 / 100</code>) dan berpindah halaman dengan tombol <strong>Sebelumnya / Berikutnya</strong>.</li>
+              <li><strong>Export CSV/Excel:</strong> Tersedia di <strong>Riwayat Log</strong> dan <strong>Blocklist Orang</strong> dengan format UTF-8 BOM agar langsung rapi di Excel Windows.</li>
+            </ul>
+          </div>
+
+          <div class="card tutorial-card-warn">
+            <div class="card-head"><h3>5. Auto-Backup &amp; Restore Database</h3><span class="badge badge-amber">Khusus Admin</span></div>
+            <ul class="tutorial-list">
+              <li>Aplikasi otomatis melakukan backup saat dibuka dan secara berkala (default setiap <strong>60 menit</strong>).</li>
+              <li>Atur folder tujuan backup (disarankan ke drive lain seperti <code>D:\BackupTransportir</code> atau USB/cloud sync) di menu <strong>Backup &amp; Pengaturan</strong>.</li>
+              <li>Klik <strong>Backup Sekarang</strong> untuk membuat cadangan manual kapan saja.</li>
+              <li>Saat melakukan <strong>Restore</strong>, sistem otomatis membuat file cadangan pengaman (<code>pre-restore</code>) terlebih dahulu.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>6. Akun Awal &amp; Keamanan</h3><span class="badge badge-green">Info</span></div>
+            <table>
+              <thead><tr><th>Role</th><th>Username</th><th>Password Awal</th><th>Hak Akses</th></tr></thead>
+              <tbody>
+                <tr><td><strong>Admin</strong></td><td><code>admin</code></td><td><code>admin123</code></td><td>Akses penuh, Blocklist, Import, Backup, User, Audit</td></tr>
+                <tr><td><strong>Operator</strong></td><td><code>operator</code></td><td><code>operator123</code></td><td>Check-In/Out, Riwayat Log, Cek Blocklist</td></tr>
+              </tbody>
+            </table>
+            <p class="muted" style="margin-top:10px;">Segera buat akun baru atau ganti password default melalui menu <strong>Master Data &rarr; Akun Pengguna</strong> sebelum dipakai penuh di operasional.</p>
+          </div>
         </div>
       </section>
     </main>

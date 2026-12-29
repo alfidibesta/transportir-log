@@ -24,6 +24,10 @@ Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen l
 - **Export & Import CSV/Excel (+ Template):**
   - Export laporan log & blocklist dilengkapi UTF-8 BOM sehingga langsung rapi saat dibuka di Microsoft Excel Windows.
   - Admin dapat mengunduh **Template CSV** dan melakukan **Import CSV** massal untuk **Blocklist Orang** dan **Perusahaan Transportir** (mendukung pemisah `,` maupun `;` dari Excel Indonesia).
+- **Check-Out Wajib Keterangan & Edit Catatan:**
+  - Setiap Check-Out wajib mengisi **Keterangan Check-Out** (mis. kondisi segel atau barang). Server menolak Check-Out tanpa keterangan.
+  - Catatan log bisa diubah setelah Check-In disimpan lewat tombol **Edit Catatan** di halaman **Riwayat Log**. Catatan kosong mengosongkan catatan.
+  - Perubahan catatan dan Check-Out tercatat di **Audit Trail** (`UPDATE_LOG_NOTES` dan `CHECKOUT`).
 - **Antarmuka Modern WinUI 3 Terang:** Sidebar menu dapat di-minimize/expand, dilengkapi **Global Search** di topbar, pencarian di setiap halaman, **Pagination** di seluruh tabel data (`10 / 25 / 50 / 100` baris/halaman), serta halaman **Tutorial / Panduan** langsung di dalam aplikasi.
 
 ---
@@ -107,14 +111,20 @@ C:\Apps\TransportirLog\
 3. **Pagination Tabel:** Semua tabel data (**Sedang di Dalam**, **Riwayat Log**, **Blocklist**, **Master Data**, dan **Audit Trail**) dilengkapi pilihan jumlah baris per halaman (`10 / 25 / 50 / 100`) serta tombol navigasi **Sebelumnya / Berikutnya**.
 4. **Tutorial di Dalam Aplikasi:** Operator maupun Admin dapat membuka menu **Tutorial / Panduan** di sidebar kapan saja untuk melihat alur kerja harian, penanganan blocklist/override, panduan import CSV, dan backup/restore.
 
-### 6. Cara Update Versi Aplikasi (`.exe` Baru)
+### 6. Mengedit Catatan & Check-Out Wajib Keterangan
+1. Setelah Check-In disimpan, buka menu **Riwayat Log**.
+2. Klik tombol **Edit Catatan** di kolom **Aksi** pada baris log yang diinginkan, ubah catatannya, lalu klik **Simpan Catatan**. Mengosongkan catatan akan menghapus catatan tersebut.
+3. Saat kendaraan keluar, klik **Check-Out** dari panel **Check-Out Cepat** atau menu **Sedang di Dalam**.
+4. Isi **Keterangan Check-Out** (wajib), lalu klik **Simpan Check-Out**. Keterangan disimpan bersama catatan dan tercatat di **Audit Trail**.
+
+### 7. Cara Update Versi Aplikasi (`.exe` Baru)
 Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 1. Tutup aplikasi yang sedang berjalan.
 2. Buat backup manual (atau salin folder `data/` untuk jaga-jaga).
 3. Ganti file `transportir-log.exe` lama dengan versi baru.
 4. Jalankan kembali `transportir-log.exe` — semua data lama tetap utuh.
 
-### 7. Menghentikan / Memindahkan Aplikasi ke PC Lain
+### 8. Menghentikan / Memindahkan Aplikasi ke PC Lain
 - **Tutup aplikasi:** Tutup jendela aplikasi (atau hentikan proses `transportir-log.exe` dari Task Manager jika masih berjalan di background).
 - **Pindah ke PC lain:** Salin seluruh folder `C:\Apps\TransportirLog\` (termasuk folder `data/` dan `backups/`) ke PC baru, lalu jalankan `transportir-log.exe`.
 

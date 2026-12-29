@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -184,6 +185,53 @@ func TestFullWorkflow(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &dash)
 	if dash.Stats["denied_today"] < 1 || dash.Stats["override_today"] < 1 {
 		t.Fatalf("unexpected dashboard stats: %+v", dash.Stats)
+	}
+}
+
+func TestCheckoutRequiresNotesAndEditNotes(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	opCookie := loginAs(t, h, "operator", "operator123")
+
+	// Seeded LOG-DEMO-001 is INSIDE.
+	var logID int64
+	if err := store.DB().QueryRow(`SELECT id FROM access_logs WHERE log_code = 'LOG-DEMO-001'`).Scan(&logID); err != nil {
+		t.Fatalf("seeded log missing: %v", err)
+	}
+	path := "/api/logs/" + strconv.FormatInt(logID, 10)
+
+	// Check-out without notes must fail.
+	rr := doJSON(t, h, "POST", path+"/checkout", map[string]any{}, opCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on checkout without notes, got %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "POST", path+"/checkout", map[string]any{"notes": "   "}, opCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on checkout with blank notes, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Check-out with notes succeeds.
+	rr = doJSON(t, h, "POST", path+"/checkout", map[string]any{"notes": "Keluar dengan segel utuh"}, opCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on checkout with notes, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Edit notes after check-in is saved.
+	rr = doJSON(t, h, "PUT", path+"/notes", map[string]any{"notes": "Catatan dikoreksi"}, opCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on edit notes, got %d %s", rr.Code, rr.Body.String())
+	}
+	var notes string
+	if err := store.DB().QueryRow(`SELECT notes FROM access_logs WHERE id = ?`, logID).Scan(&notes); err != nil {
+		t.Fatalf("read notes: %v", err)
+	}
+	if notes != "Catatan dikoreksi" {
+		t.Fatalf("unexpected notes after edit: %q", notes)
+	}
+
+	// Edit notes on unknown log returns 404.
+	rr = doJSON(t, h, "PUT", "/api/logs/999999/notes", map[string]any{"notes": "x"}, opCookie)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on unknown log, got %d", rr.Code)
 	}
 }
 

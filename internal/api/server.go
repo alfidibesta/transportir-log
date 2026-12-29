@@ -70,6 +70,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/logs/export/csv", s.requireAuth(s.handleExportLogsCSV))
 	s.mux.HandleFunc("POST /api/logs/checkin", s.requireAuth(s.handleCheckIn))
 	s.mux.HandleFunc("POST /api/logs/{id}/checkout", s.requireAuth(s.handleCheckOut))
+	s.mux.HandleFunc("PUT /api/logs/{id}/notes", s.requireAuth(s.handleUpdateLogNotes))
 
 	// Master Data
 	s.mux.HandleFunc("GET /api/transporters", s.requireAuth(s.handleListTransporters))
@@ -1071,19 +1072,31 @@ func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request, sess *au
 	}
 	var req struct {
 		Notes string `json:"notes"`
+		// Keterangan is an alias for notes used by the check-out form.
+		Keterangan string `json:"keterangan"`
 	}
-	_ = decodeJSON(r, &req)
+	if err := decodeJSON(r, &req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
 	notes := strings.TrimSpace(req.Notes)
+	if notes == "" {
+		notes = strings.TrimSpace(req.Keterangan)
+	}
+	if notes == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Keterangan check-out wajib diisi."})
+		return
+	}
 
 	res, err := s.store.DB().Exec(`
 		UPDATE access_logs
 		SET check_out_at = ?,
 		    status = 'COMPLETED',
 		    operator_out_id = ?,
-		    notes = CASE WHEN ? != '' THEN CASE WHEN notes != '' THEN notes || ' | Keluar: ' || ? ELSE 'Keluar: ' || ? END ELSE notes END
+		    notes = CASE WHEN notes != '' THEN notes || ' | Keluar: ' || ? ELSE 'Keluar: ' || ? END
 		WHERE id = ? AND status IN ('INSIDE', 'OVERRIDE_ADMIN') AND check_out_at IS NULL
-	`, nowStr, sess.UserID, notes, notes, notes, id)
+	`, nowStr, sess.UserID, notes, notes, id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1093,7 +1106,44 @@ func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request, sess *au
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data log aktif tidak ditemukan atau sudah check-out."})
 		return
 	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "CHECKOUT", "ACCESS_LOG", id, nil, map[string]string{"keterangan": notes}, "Check-out: "+notes)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "check_out_at": nowStr})
+}
+
+func (s *Server) handleUpdateLogNotes(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		Notes string `json:"notes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
+	notes := strings.TrimSpace(req.Notes)
+
+	var oldNotes, logCode string
+	err = s.store.DB().QueryRow(`SELECT notes, log_code FROM access_logs WHERE id = ?`, id).Scan(&oldNotes, &logCode)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data log tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	if _, err := s.store.DB().Exec(`UPDATE access_logs SET notes = ? WHERE id = ?`, notes, id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_LOG_NOTES", "ACCESS_LOG", id,
+		map[string]string{"notes": oldNotes}, map[string]string{"notes": notes},
+		fmt.Sprintf("Ubah catatan log %s", logCode))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "notes": notes})
 }
 
 func (s *Server) handleExportLogsCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {

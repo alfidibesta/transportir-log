@@ -469,19 +469,69 @@
 
   function bindCheckoutButtons(container) {
     container.querySelectorAll(".btn-checkout").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.id;
-        if (!confirm("Konfirmasi Check-Out kendaraan ini sekarang?")) return;
-        try {
-          await api(`/api/logs/${id}/checkout`, { method: "POST", body: JSON.stringify({}) });
-          toast("Check-Out berhasil dicatat.", "success");
-          await loadDashboard();
-          if (state.currentPage === "checkin") await loadQuickInside();
-          if (state.currentPage === "inside") await loadInside();
-        } catch (e) {
-          toast(e.message, "error");
-        }
-      });
+      btn.addEventListener("click", () => openCheckoutModal(btn.dataset.id));
+    });
+  }
+
+  function openCheckoutModal(id) {
+    openModal("Check-Out Kendaraan", `
+      <form id="form-checkout" class="form-stack">
+        <div class="field">
+          <label for="co-notes">Keterangan Check-Out *</label>
+          <textarea id="co-notes" rows="3" placeholder="Contoh: Keluar dengan segel utuh" required></textarea>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
+          <button type="submit" class="btn btn-success">Simpan Check-Out</button>
+        </div>
+      </form>
+    `);
+    $("form-checkout").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const notes = $("co-notes").value.trim();
+      if (!notes) {
+        toast("Keterangan check-out wajib diisi.", "error");
+        return;
+      }
+      try {
+        await api(`/api/logs/${id}/checkout`, { method: "POST", body: JSON.stringify({ notes }) });
+        closeModal();
+        toast("Check-Out berhasil dicatat.", "success");
+        await loadDashboard();
+        if (state.currentPage === "checkin") await loadQuickInside();
+        if (state.currentPage === "inside") await loadInside();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function openEditNotesModal(item) {
+    openModal(`Edit Catatan ${item.log_code}`, `
+      <form id="form-notes" class="form-stack">
+        <div class="field">
+          <label for="en-notes">Catatan</label>
+          <textarea id="en-notes" rows="4" placeholder="Catatan tambahan pemeriksaan">${esc(item.notes || "")}</textarea>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Catatan</button>
+        </div>
+      </form>
+    `);
+    $("form-notes").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/logs/${item.id}/notes`, {
+          method: "PUT",
+          body: JSON.stringify({ notes: $("en-notes").value.trim() }),
+        });
+        closeModal();
+        toast("Catatan berhasil diperbarui.", "success");
+        await loadLogs();
+      } catch (err) {
+        toast(err.message, "error");
+      }
     });
   }
 
@@ -525,6 +575,7 @@
             <th>Supir / NIK</th>
             <th>DO / Muatan</th>
             <th>Petugas / Catatan</th>
+            <th>Aksi</th>
           </tr>
         </thead>
         <tbody>
@@ -544,11 +595,18 @@
                 ${r.override_reason ? `<div class="text-purple" style="font-size:12px;"><strong>Override (${esc(r.override_by_name)}):</strong> ${esc(r.override_reason)}</div>` : ""}
                 ${r.notes ? `<div style="font-size:12px;">${esc(r.notes)}</div>` : ""}
               </td>
+              <td><button class="btn btn-outline btn-sm btn-edit-notes" data-id="${r.id}">Edit Catatan</button></td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     `;
+    $("logs-table").querySelectorAll(".btn-edit-notes").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = items.find((x) => String(x.id) === btn.dataset.id);
+        if (item) openEditNotesModal(item);
+      });
+    });
     renderPager("logs-pager", "logs", info, renderLogsPage);
   }
 

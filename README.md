@@ -2,7 +2,7 @@
 
 Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
 
-> **Download Aplikasi (`.exe`):** Buka halaman [**Releases → v1.0.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Download Aplikasi (`.exe`) — Versi 1.1.0:** Buka halaman [**Releases → v1.1.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
 > **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
 
 ---
@@ -130,6 +130,10 @@ Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 
 ---
 
+## Riwayat Versi
+- **v1.1.0** — Edit catatan setelah Check-In, Check-Out wajib keterangan, Import CSV + Template, Pagination tabel, Tutorial di dalam aplikasi, dan detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa). Lihat [catatan rilis v1.1.0](docs/releases/v1.1.0.md).
+- **v1.0.0** — Rilis awal: Check-In/Check-Out, blocklist real-time, override admin, auto-backup & restore, export CSV.
+
 ## Cara Build Ulang dari Source Code (Developer)
 Prasyarat: Go 1.24+.
 
@@ -140,3 +144,12 @@ go test -v ./...
 # Build file Windows .exe (tanpa jendela console hitam)
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o dist/transportir-log.exe .
 ```
+
+Detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa) diatur di [`winres/winres.json`](winres/winres.json) dan sudah tertanam di `rsrc_windows_amd64.syso`. Jika detail diubah, buat ulang file resource sebelum build:
+
+```bash
+go install github.com/tc-hib/go-winres@latest
+$(go env GOPATH)/bin/go-winres make --in winres/winres.json --arch amd64 --out rsrc
+```
+
+Saat versi di `main.go` dinaikkan dan di-push ke `main`, workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) otomatis membuild `.exe` dan membuat GitHub Release baru dengan tag `v<versi>` jika rilis tersebut belum ada.

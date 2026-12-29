@@ -23,6 +23,9 @@ import (
 	"transportir-log/internal/db"
 )
 
+// version adalah versi aplikasi. Samakan dengan winres/winres.json dan README.
+var version = "1.1.0"
+
 //go:embed web/static/*
 var embeddedFiles embed.FS
 
@@ -76,7 +79,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("Transportir Log Management berjalan di %s", url)
+		log.Printf("Transportir Log & Blocklist v%s berjalan di %s", version, url)
 		log.Printf("Database: %s", dbPath)
 		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server error: %v", err)

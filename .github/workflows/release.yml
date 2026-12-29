@@ -1,0 +1,59 @@
+name: Release Windows Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Read app version
+        id: ver
+        run: |
+          VER=$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)
+          if [ -z "$VER" ]; then echo "Version not found in main.go" >&2; exit 1; fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Check if release exists
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Windows exe
+        if: steps.check.outputs.exists == 'false'
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o dist/transportir-log.exe .
+
+      - name: Publish GitHub release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          NOTES="docs/releases/$TAG.md"
+          if [ ! -f "$NOTES" ]; then
+            printf '# Transportir Log & Blocklist %s (Windows)\n\nUnduh `transportir-log.exe` pada bagian Assets.\n' "$TAG" > /tmp/notes.md
+            NOTES=/tmp/notes.md
+          fi
+          gh release create "$TAG" dist/transportir-log.exe \
+            --target "$GITHUB_SHA" \
+            --title "Transportir Log & Blocklist $TAG (Windows)" \
+            --notes-file "$NOTES"

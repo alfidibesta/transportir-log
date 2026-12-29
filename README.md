@@ -2,7 +2,7 @@
 
 Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
 
-> **Download Aplikasi (`.exe`) — Versi 1.1.0:** Buka halaman [**Releases → v1.1.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Download Aplikasi (`.exe`) — Versi 1.1.1:** Buka halaman [**Releases → v1.1.1**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
 > **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
 
 ---
@@ -131,11 +131,12 @@ Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 ---
 
 ## Riwayat Versi
+- **v1.1.1** — Ikon aplikasi (`.exe`, favicon, logo di halaman login & sidebar), update Go ke 1.27.5, update dependensi. Lihat [catatan rilis v1.1.1](docs/releases/v1.1.1.md).
 - **v1.1.0** — Edit catatan setelah Check-In, Check-Out wajib keterangan, Import CSV + Template, Pagination tabel, Tutorial di dalam aplikasi, dan detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa). Lihat [catatan rilis v1.1.0](docs/releases/v1.1.0.md).
 - **v1.0.0** — Rilis awal: Check-In/Check-Out, blocklist real-time, override admin, auto-backup & restore, export CSV.
 
 ## Cara Build Ulang dari Source Code (Developer)
-Prasyarat: Go 1.24+.
+Prasyarat: Go 1.27.5+.
 
 ```bash
 # Jalankan pengujian integrasi
@@ -145,7 +146,7 @@ go test -v ./...
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-H=windowsgui -s -w" -o dist/transportir-log.exe .
 ```
 
-Detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa) diatur di [`winres/winres.json`](winres/winres.json) dan sudah tertanam di `rsrc_windows_amd64.syso`. Jika detail diubah, buat ulang file resource sebelum build:
+Detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa) dan ikon aplikasi diatur di [`winres/winres.json`](winres/winres.json) dan sudah tertanam di `rsrc_windows_amd64.syso`. Sumber ikon: [`winres/icon.ico`](winres/icon.ico) (dibuat dari [`winres/icon.png`](winres/icon.png), ukuran 16–256 px). Jika detail atau ikon diubah, buat ulang file resource sebelum build:
 
 ```bash
 go install github.com/tc-hib/go-winres@latest

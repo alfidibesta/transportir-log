@@ -51,6 +51,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("POST /api/me/password", s.requireAuth(s.handleChangePassword))
 
 	// Dashboard
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
@@ -86,6 +87,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
 	s.mux.HandleFunc("POST /api/users", s.requireAdmin(s.handleCreateUser))
 	s.mux.HandleFunc("PUT /api/users/{id}", s.requireAdmin(s.handleUpdateUser))
+	s.mux.HandleFunc("DELETE /api/users/{id}", s.requireAdmin(s.handleDeleteUser))
 
 	// Audit Trail
 	s.mux.HandleFunc("GET /api/audit", s.requireAdmin(s.handleListAudit))
@@ -117,8 +119,27 @@ func (s *Server) requireAuth(next func(http.ResponseWriter, *http.Request, *auth
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Silakan login terlebih dahulu."})
 			return
 		}
+		if sess.MustChangePassword && !isPasswordChangeAllowed(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "Anda wajib mengganti password bawaan terlebih dahulu.",
+				"code":  "PASSWORD_CHANGE_REQUIRED",
+			})
+			return
+		}
 		next(w, r, sess)
 	}
+}
+
+// isPasswordChangeAllowed lists the only endpoints a user with the
+// must_change_password flag may call.
+func isPasswordChangeAllowed(r *http.Request) bool {
+	if r.Method == "GET" && r.URL.Path == "/api/me" {
+		return true
+	}
+	if r.Method == "POST" && (r.URL.Path == "/api/me/password" || r.URL.Path == "/api/logout") {
+		return true
+	}
+	return false
 }
 
 func (s *Server) requireAdmin(next func(http.ResponseWriter, *http.Request, *auth.Session)) http.HandlerFunc {
@@ -162,16 +183,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(req.Username)
 	var id int64
 	var hash, fullName, role string
-	var active int
+	var active, mustChange int
 	err := s.store.DB().QueryRow(
-		`SELECT id, password_hash, full_name, role, is_active FROM users WHERE username = ?`, username,
-	).Scan(&id, &hash, &fullName, &role, &active)
+		`SELECT id, password_hash, full_name, role, is_active, must_change_password FROM users WHERE username = ?`, username,
+	).Scan(&id, &hash, &fullName, &role, &active, &mustChange)
 	if err != nil || active == 0 || !auth.CheckPassword(hash, req.Password) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Username atau password salah."})
 		return
 	}
 
-	sess, err := s.authMgr.CreateSession(id, username, fullName, role)
+	sess, err := s.authMgr.CreateSession(id, username, fullName, role, mustChange == 1)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Gagal membuat sesi login."})
 		return
@@ -211,6 +232,60 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, sess *auth.Ses
 		"company_name": s.store.GetSetting("company_name", "PT Contoh Operasional Logistik"),
 		"gate_name":    s.store.GetSetting("gate_name", "Pos Gerbang Utama"),
 	})
+}
+
+// --- CHANGE OWN PASSWORD ---
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
+		return
+	}
+	newPassword := req.NewPassword
+	if len(newPassword) < 8 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password baru minimal 8 karakter."})
+		return
+	}
+	if newPassword == req.CurrentPassword {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password baru tidak boleh sama dengan password saat ini."})
+		return
+	}
+
+	var hash string
+	if err := s.store.DB().QueryRow(`SELECT password_hash FROM users WHERE id = ?`, sess.UserID).Scan(&hash); err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Akun tidak ditemukan."})
+		return
+	}
+	if !auth.CheckPassword(hash, req.CurrentPassword) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password saat ini salah."})
+		return
+	}
+	for _, d := range []string{"admin123", "operator123"} {
+		if newPassword == d {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password baru tidak boleh memakai password bawaan."})
+			return
+		}
+	}
+
+	newHash, err := auth.HashPassword(newPassword)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if _, err := s.store.DB().Exec(`UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?`, newHash, sess.UserID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		s.authMgr.SetMustChangePassword(c.Value, false)
+	}
+	sess.MustChangePassword = false
+	s.store.WriteAudit(sess.UserID, sess.Username, "CHANGE_PASSWORD", "USER", sess.UserID, nil, nil, "Mengganti password sendiri")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // --- DASHBOARD ---
@@ -1412,7 +1487,7 @@ func (s *Server) handleListVehicles(w http.ResponseWriter, r *http.Request, sess
 // --- USERS ---
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
-	rows, err := s.store.DB().Query(`SELECT id, username, full_name, role, is_active, created_at FROM users ORDER BY id ASC`)
+	rows, err := s.store.DB().Query(`SELECT id, username, full_name, role, is_active, must_change_password, created_at FROM users ORDER BY id ASC`)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1422,12 +1497,13 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, sess *a
 	for rows.Next() {
 		var id int64
 		var u, fn, role, ca string
-		var act int
-		if err := rows.Scan(&id, &u, &fn, &role, &act, &ca); err != nil {
+		var act, mustChange int
+		if err := rows.Scan(&id, &u, &fn, &role, &act, &mustChange, &ca); err != nil {
 			continue
 		}
 		items = append(items, map[string]any{
-			"id": id, "username": u, "full_name": fn, "role": role, "is_active": act == 1, "created_at": ca,
+			"id": id, "username": u, "full_name": fn, "role": role, "is_active": act == 1,
+			"must_change_password": mustChange == 1, "created_at": ca,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -1449,8 +1525,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, sess *
 	if req.Role != "ADMIN" {
 		req.Role = "OPERATOR"
 	}
-	if req.Username == "" || len(req.Password) < 6 || req.FullName == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Username, nama lengkap, dan password (min 6 karakter) wajib diisi."})
+	if req.Username == "" || len(req.Password) < 8 || req.FullName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Username, nama lengkap, dan password (min 8 karakter) wajib diisi."})
 		return
 	}
 	hash, err := auth.HashPassword(req.Password)
@@ -1458,7 +1534,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, sess *
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	res, err := s.store.DB().Exec(`INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES (?, ?, ?, ?, 1)`, req.Username, hash, req.FullName, req.Role)
+	// New accounts must change the password chosen by the admin on first login.
+	res, err := s.store.DB().Exec(`INSERT INTO users (username, password_hash, full_name, role, is_active, must_change_password) VALUES (?, ?, ?, ?, 1, 1)`, req.Username, hash, req.FullName, req.Role)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Username sudah digunakan."})
 		return
@@ -1466,6 +1543,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, sess *
 	id, _ := res.LastInsertId()
 	s.store.WriteAudit(sess.UserID, sess.Username, "CREATE_USER", "USER", id, nil, map[string]string{"username": req.Username, "role": req.Role}, "Menambah user baru")
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) countOtherActiveAdmins(excludeID int64) int {
+	var n int
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND is_active = 1 AND id != ?`, excludeID).Scan(&n)
+	return n
 }
 
 func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1484,6 +1567,17 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request, sess *
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
 		return
 	}
+	var curUsername, curFullName, curRole string
+	var curActive int
+	err = s.store.DB().QueryRow(`SELECT username, full_name, role, is_active FROM users WHERE id = ?`, id).Scan(&curUsername, &curFullName, &curRole, &curActive)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Akun tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	if req.Role != "ADMIN" {
 		req.Role = "OPERATOR"
 	}
@@ -1491,29 +1585,80 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request, sess *
 	if req.IsActive {
 		act = 1
 	}
-	if strings.TrimSpace(req.Password) != "" {
-		if len(req.Password) < 6 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password minimal 6 karakter."})
+	if id == sess.UserID && (req.Role != "ADMIN" || act == 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Anda tidak dapat menonaktifkan atau menurunkan role akun sendiri."})
+		return
+	}
+	if curRole == "ADMIN" && curActive == 1 && (req.Role != "ADMIN" || act == 0) && s.countOtherActiveAdmins(id) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Minimal harus ada satu Administrator aktif."})
+		return
+	}
+	if strings.TrimSpace(req.FullName) == "" {
+		req.FullName = curFullName
+	}
+	newPassword := strings.TrimSpace(req.Password)
+	if newPassword != "" {
+		if len(newPassword) < 8 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Password minimal 8 karakter."})
 			return
 		}
-		hash, err := auth.HashPassword(req.Password)
+		hash, err := auth.HashPassword(newPassword)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		_, err = s.store.DB().Exec(`UPDATE users SET full_name=?, role=?, is_active=?, password_hash=? WHERE id=?`, strings.TrimSpace(req.FullName), req.Role, act, hash, id)
+		// Password reset by admin must be changed again by the user on next login.
+		_, err = s.store.DB().Exec(`UPDATE users SET full_name=?, role=?, is_active=?, password_hash=?, must_change_password=1 WHERE id=?`, strings.TrimSpace(req.FullName), req.Role, act, hash, id)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		s.authMgr.DeleteSessionsByUser(id)
 	} else {
 		_, err = s.store.DB().Exec(`UPDATE users SET full_name=?, role=?, is_active=? WHERE id=?`, strings.TrimSpace(req.FullName), req.Role, act, id)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		if act == 0 {
+			s.authMgr.DeleteSessionsByUser(id)
+		}
 	}
-	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_USER", "USER", id, nil, map[string]any{"role": req.Role, "is_active": req.IsActive}, "Memperbarui akun user")
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_USER", "USER", id, nil, map[string]any{"role": req.Role, "is_active": req.IsActive}, "Memperbarui akun user "+curUsername)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	if id == sess.UserID {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Anda tidak dapat menghapus akun sendiri."})
+		return
+	}
+	var username, role string
+	var active int
+	err = s.store.DB().QueryRow(`SELECT username, role, is_active FROM users WHERE id = ?`, id).Scan(&username, &role, &active)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Akun tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if role == "ADMIN" && active == 1 && s.countOtherActiveAdmins(id) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Administrator aktif terakhir tidak dapat dihapus."})
+		return
+	}
+	s.authMgr.DeleteSessionsByUser(id)
+	if _, err := s.store.DB().Exec(`DELETE FROM users WHERE id = ?`, id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "DELETE_USER", "USER", id, map[string]any{"username": username, "role": role}, nil, "Menghapus akun user "+username)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

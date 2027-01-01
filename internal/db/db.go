@@ -86,7 +86,10 @@ func (s *Store) Reopen() error {
 		return err
 	}
 	s.db = conn
-	return nil
+	if err := s.migrate(); err != nil {
+		return err
+	}
+	return s.flagDefaultPasswords()
 }
 
 func (s *Store) VacuumInto(destPath string) error {
@@ -110,6 +113,7 @@ CREATE TABLE IF NOT EXISTS users (
   full_name TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('OPERATOR', 'ADMIN')),
   is_active INTEGER NOT NULL DEFAULT 1,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -222,6 +226,55 @@ CREATE INDEX IF NOT EXISTS idx_access_logs_driver_id_num ON access_logs(driver_i
 	if err != nil {
 		return fmt.Errorf("gagal migrasi database: %w", err)
 	}
+
+	// Upgrade older databases that do not have the must_change_password column yet.
+	hasColumn := false
+	rows, err := s.db.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		return fmt.Errorf("gagal memeriksa skema users: %w", err)
+	}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == "must_change_password" {
+			hasColumn = true
+		}
+	}
+	_ = rows.Close()
+	if !hasColumn {
+		if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("gagal menambah kolom must_change_password: %w", err)
+		}
+	}
+	return s.flagDefaultPasswords()
+}
+
+// defaultPasswords lists the seeded accounts that still use their built-in password.
+var defaultPasswords = []struct {
+	Username string
+	Password string
+}{
+	{"admin", "admin123"},
+	{"operator", "operator123"},
+}
+
+// flagDefaultPasswords marks any default account that still uses its built-in password
+// so the user must change it before using the app.
+func (s *Store) flagDefaultPasswords() error {
+	for _, d := range defaultPasswords {
+		var id int64
+		var hash string
+		err := s.db.QueryRow(`SELECT id, password_hash FROM users WHERE username = ?`, d.Username).Scan(&id, &hash)
+		if err != nil {
+			continue
+		}
+		if auth.CheckPassword(hash, d.Password) {
+			if _, err := s.db.Exec(`UPDATE users SET must_change_password = 1 WHERE id = ?`, id); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -250,7 +303,7 @@ func (s *Store) seedIfEmpty() error {
 	defer func() { _ = tx.Rollback() }()
 
 	resAdmin, err := tx.Exec(
-		`INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES (?, ?, ?, 'ADMIN', 1)`,
+		`INSERT INTO users (username, password_hash, full_name, role, is_active, must_change_password) VALUES (?, ?, ?, 'ADMIN', 1, 1)`,
 		"admin", adminHash, "Administrator",
 	)
 	if err != nil {
@@ -259,7 +312,7 @@ func (s *Store) seedIfEmpty() error {
 	adminID, _ := resAdmin.LastInsertId()
 
 	resOp, err := tx.Exec(
-		`INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES (?, ?, ?, 'OPERATOR', 1)`,
+		`INSERT INTO users (username, password_hash, full_name, role, is_active, must_change_password) VALUES (?, ?, ?, 'OPERATOR', 1, 1)`,
 		"operator", opHash, "Petugas Pos Gate 1",
 	)
 	if err != nil {

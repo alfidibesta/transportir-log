@@ -2,7 +2,7 @@
 
 Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
 
-> **Download Aplikasi (`.exe`) — Versi 1.1.1:** Buka halaman [**Releases → v1.1.1**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Download Aplikasi (`.exe`) — Versi 1.2.0:** Buka halaman [**Releases → v1.2.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
 > **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
 
 ---
@@ -24,6 +24,10 @@ Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen l
 - **Export & Import CSV/Excel (+ Template):**
   - Export laporan log & blocklist dilengkapi UTF-8 BOM sehingga langsung rapi saat dibuka di Microsoft Excel Windows.
   - Admin dapat mengunduh **Template CSV** dan melakukan **Import CSV** massal untuk **Blocklist Orang** dan **Perusahaan Transportir** (mendukung pemisah `,` maupun `;` dari Excel Indonesia).
+- **Keamanan Akun & Kelola Pengguna:**
+  - Password bawaan (`admin123` / `operator123`) **wajib diganti saat login pertama**. Aplikasi memblokir menu lain sampai password diganti.
+  - Setiap pengguna dapat mengganti password sendiri lewat tombol **Password** di sidebar atau **Ganti Password Saya** di menu **Master Data → Akun Pengguna**. Password baru minimal 8 karakter dan tidak boleh memakai password bawaan.
+  - Admin dapat **menonaktifkan** (sesi langsung berakhir dan tidak bisa login), **mengaktifkan kembali**, dan **menghapus** akun pengguna. Akun baru atau hasil reset password Admin wajib ganti password saat login berikutnya.
 - **Check-Out Wajib Keterangan & Edit Catatan:**
   - Setiap Check-Out wajib mengisi **Keterangan Check-Out** (mis. kondisi segel atau barang). Server menolak Check-Out tanpa keterangan.
   - Catatan log bisa diubah setelah Check-In disimpan lewat tombol **Edit Catatan** di halaman **Riwayat Log**. Catatan kosong mengosongkan catatan.
@@ -58,7 +62,7 @@ Saat pertama kali dijalankan, database otomatis dibuat dengan akun awal:
 | **Administrator** | `admin` | `admin123` | Akses penuh (Blocklist, Override, Backup/Restore, User, Pengaturan, Audit Trail) |
 | **Operator Pos** | `operator` | `operator123` | Check-In/Check-Out, lihat log, cek blocklist |
 
-> **Penting:** Segera buat akun Admin baru atau ganti password default setelah aplikasi mulai dipakai di operasional.
+> **Penting:** Password bawaan wajib diganti saat login pertama. Setelah login, aplikasi langsung meminta password baru sebelum menu lain bisa dipakai.
 
 **Contoh data awal (untuk pengujian):**
 - **Blocklist Aktif (Permanen, Kritis):** `Rudi Hartono` — NIK `3201019901850099` / Plat `B9999ZZZ`
@@ -103,7 +107,7 @@ C:\Apps\TransportirLog\
 ### 4. Mengelola Akun & Master Data
 - **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/hapus/import CSV massal + **Template CSV** oleh Admin).
 - **Supir & Kendaraan:** Terisi otomatis setiap ada Check-In baru.
-- **Akun Pengguna:** Menu **Master Data → Akun Pengguna** (khusus Admin) untuk menambah akun operator pos atau admin baru.
+- **Akun Pengguna:** Menu **Master Data → Akun Pengguna** (khusus Admin) untuk menambah akun operator pos atau admin baru, menonaktifkan/mengaktifkan kembali akun, serta menghapus akun. Tombol **Ganti Password Saya** di menu yang sama dipakai untuk mengganti password sendiri (semua pengguna juga bisa memakai tombol **Password** di pojok kiri bawah sidebar).
 
 ### 5. Export Laporan, Pencarian, Pagination & Tutorial
 1. **Export Laporan Harian / Bulanan:** Buka menu **Riwayat Log**, atur filter (**Status**, **Dari Tanggal**, **Sampai Tanggal**, atau kata kunci), lalu klik **Export CSV/Excel** (UTF-8 BOM).
@@ -131,6 +135,7 @@ Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 ---
 
 ## Riwayat Versi
+- **v1.2.0** — Wajib ganti password bawaan saat login pertama untuk Admin dan Operator, tombol ganti password sendiri, Admin dapat menonaktifkan dan menghapus akun pengguna, password baru minimal 8 karakter. Lihat [catatan rilis v1.2.0](docs/releases/v1.2.0.md).
 - **v1.1.1** — Ikon aplikasi (`.exe`, favicon, logo di halaman login & sidebar), update Go ke 1.27.5, update dependensi. Lihat [catatan rilis v1.1.1](docs/releases/v1.1.1.md).
 - **v1.1.0** — Edit catatan setelah Check-In, Check-Out wajib keterangan, Import CSV + Template, Pagination tabel, Tutorial di dalam aplikasi, dan detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa). Lihat [catatan rilis v1.1.0](docs/releases/v1.1.0.md).
 - **v1.0.0** — Rilis awal: Check-In/Check-Out, blocklist real-time, override admin, auto-backup & restore, export CSV.

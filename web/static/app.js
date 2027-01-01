@@ -113,6 +113,10 @@
       const err = new Error(data.error || `Gagal (${res.status})`);
       err.status = res.status;
       err.data = data;
+      if (res.status === 403 && data.code === "PASSWORD_CHANGE_REQUIRED") {
+        if (state.user) state.user.must_change_password = true;
+        openPasswordModal(true);
+      }
       throw err;
     }
     return data;
@@ -167,8 +171,25 @@
 
   function showLogin() {
     state.user = null;
+    $("modal-password").classList.add("hidden");
     $("login-view").classList.remove("hidden");
     $("app-shell").classList.add("hidden");
+  }
+
+  function openPasswordModal(forced = false) {
+    $("password-form").reset();
+    $("password-error").classList.add("hidden");
+    $("password-modal-title").textContent = forced ? "Wajib Ganti Password" : "Ganti Password";
+    $("password-modal-note").classList.toggle("hidden", !forced);
+    $("btn-close-password-modal").classList.toggle("hidden", forced);
+    $("btn-cancel-password").classList.toggle("hidden", forced);
+    $("btn-password-logout").classList.toggle("hidden", !forced);
+    $("modal-password").classList.remove("hidden");
+    setTimeout(() => $("pw-current").focus(), 30);
+  }
+
+  function closePasswordModal() {
+    $("modal-password").classList.add("hidden");
   }
 
   function showApp() {
@@ -932,11 +953,55 @@
       const info = paginateSlice(items, "users");
       $("users-table").innerHTML = items.length ? `
         <table>
-          <thead><tr><th>Username</th><th>Nama Lengkap</th><th>Role</th><th>Status</th><th>Dibuat</th></tr></thead>
-          <tbody>${info.rows.map((u) => `<tr><td><code>${esc(u.username)}</code></td><td>${esc(u.full_name)}</td><td>${esc(u.role)}</td><td>${u.is_active ? '<span class="badge badge-green">AKTIF</span>' : '<span class="badge badge-gray">NONAKTIF</span>'}</td><td>${esc(u.created_at)}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>Username</th><th>Nama Lengkap</th><th>Role</th><th>Status</th><th>Dibuat</th><th>Aksi</th></tr></thead>
+          <tbody>${info.rows.map((u) => {
+            const isSelf = state.user && u.id === state.user.user_id;
+            const badge = !u.is_active
+              ? '<span class="badge badge-gray">NONAKTIF</span>'
+              : (u.must_change_password ? '<span class="badge badge-amber">WAJIB GANTI PASSWORD</span>' : '<span class="badge badge-green">AKTIF</span>');
+            return `<tr>
+              <td><code>${esc(u.username)}</code></td>
+              <td>${esc(u.full_name)}</td>
+              <td>${esc(u.role)}</td>
+              <td>${badge}</td>
+              <td>${esc(u.created_at)}</td>
+              <td>${isSelf ? '<span class="muted">Akun Anda</span>' : `
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-outline btn-sm btn-toggle-user" data-id="${u.id}" data-active="${u.is_active}" data-name="${esc(u.username)}">${u.is_active ? "Nonaktifkan" : "Aktifkan"}</button>
+                  <button class="btn btn-danger btn-sm btn-del-user" data-id="${u.id}" data-name="${esc(u.username)}">Hapus</button>
+                </div>`}</td>
+            </tr>`;
+          }).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">Tidak ada akun pengguna cocok dengan pencarian.</div>`;
       renderPager("users-pager", "users", info, () => renderMasterTab("users"));
+
+      $("users-table").querySelectorAll(".btn-toggle-user").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const nextActive = !(btn.dataset.active === "true");
+          if (!confirm(`${nextActive ? "Aktifkan" : "Nonaktifkan"} akun "${btn.dataset.name}"?`)) return;
+          const u = (state.masterUsers || []).find((x) => String(x.id) === btn.dataset.id);
+          if (!u) return;
+          try {
+            await api(`/api/users/${u.id}`, {
+              method: "PUT",
+              body: JSON.stringify({ full_name: u.full_name, role: u.role, is_active: nextActive }),
+            });
+            toast(`Akun ${u.username} ${nextActive ? "diaktifkan" : "dinonaktifkan"}.`, "success");
+            loadMasterTab("users");
+          } catch (err) { toast(err.message, "error"); }
+        });
+      });
+      $("users-table").querySelectorAll(".btn-del-user").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm(`Hapus akun "${btn.dataset.name}"? Riwayat log tetap tersimpan, tetapi akun ini tidak dapat dipakai lagi.`)) return;
+          try {
+            await api(`/api/users/${btn.dataset.id}`, { method: "DELETE" });
+            toast("Akun pengguna dihapus.", "success");
+            loadMasterTab("users");
+          } catch (err) { toast(err.message, "error"); }
+        });
+      });
     }
   }
 
@@ -1059,6 +1124,10 @@
       const me = await api("/api/me");
       state.companyName = me.company_name;
       state.gateName = me.gate_name;
+      if (data.user.must_change_password || me.user?.must_change_password) {
+        openPasswordModal(true);
+        return;
+      }
       showApp();
       await goPage("dashboard");
     } catch (err) {
@@ -1070,6 +1139,42 @@
   $("btn-logout").addEventListener("click", async () => {
     await api("/api/logout", { method: "POST" }).catch(() => {});
     showLogin();
+  });
+
+  $("btn-open-password")?.addEventListener("click", () => openPasswordModal(false));
+  $("btn-change-password-users")?.addEventListener("click", () => openPasswordModal(false));
+  $("btn-close-password-modal")?.addEventListener("click", closePasswordModal);
+  $("btn-cancel-password")?.addEventListener("click", closePasswordModal);
+  $("btn-password-logout")?.addEventListener("click", async () => {
+    await api("/api/logout", { method: "POST" }).catch(() => {});
+    showLogin();
+  });
+
+  $("password-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("password-error");
+    errEl.classList.add("hidden");
+    const showErr = (msg) => { errEl.textContent = msg; errEl.classList.remove("hidden"); };
+    const cur = $("pw-current").value;
+    const nw = $("pw-new").value;
+    const cf = $("pw-confirm").value;
+    if (nw.length < 8) return showErr("Password baru minimal 8 karakter.");
+    if (nw !== cf) return showErr("Ulangi password baru tidak sama.");
+    try {
+      await api("/api/me/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: cur, new_password: nw }),
+      });
+      if (state.user) state.user.must_change_password = false;
+      closePasswordModal();
+      toast("Password berhasil diganti.", "success");
+      if ($("app-shell").classList.contains("hidden")) {
+        showApp();
+        await goPage("dashboard");
+      }
+    } catch (err) {
+      showErr(err.message);
+    }
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -1241,7 +1346,7 @@
       <form id="form-usr" class="form-stack">
         <div class="field"><label>Username *</label><input name="username" required /></div>
         <div class="field"><label>Nama Lengkap *</label><input name="full_name" required /></div>
-        <div class="field"><label>Password (min. 6 karakter) *</label><input type="password" name="password" minlength="6" required /></div>
+        <div class="field"><label>Password (min. 8 karakter) *</label><input type="password" name="password" minlength="8" required /></div>
         <div class="field"><label>Role</label><select name="role"><option value="OPERATOR">Operator Pos</option><option value="ADMIN">Administrator</option></select></div>
         <div class="form-actions">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
@@ -1420,6 +1525,10 @@
       state.user = me.user;
       state.companyName = me.company_name;
       state.gateName = me.gate_name;
+      if (me.user?.must_change_password) {
+        openPasswordModal(true);
+        return;
+      }
       showApp();
       return goPage("dashboard");
     })

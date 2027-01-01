@@ -10,12 +10,13 @@ import (
 )
 
 type Session struct {
-	Token     string    `json:"-"`
-	UserID    int64     `json:"user_id"`
-	Username  string    `json:"username"`
-	FullName  string    `json:"full_name"`
-	Role      string    `json:"role"`
-	ExpiresAt time.Time `json:"expires_at"`
+	Token              string    `json:"-"`
+	UserID             int64     `json:"user_id"`
+	Username           string    `json:"username"`
+	FullName           string    `json:"full_name"`
+	Role               string    `json:"role"`
+	MustChangePassword bool      `json:"must_change_password"`
+	ExpiresAt          time.Time `json:"expires_at"`
 }
 
 type Manager struct {
@@ -46,19 +47,20 @@ func CheckPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
-func (m *Manager) CreateSession(userID int64, username, fullName, role string) (*Session, error) {
+func (m *Manager) CreateSession(userID int64, username, fullName, role string, mustChangePassword bool) (*Session, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return nil, err
 	}
 	token := hex.EncodeToString(buf)
 	sess := &Session{
-		Token:     token,
-		UserID:    userID,
-		Username:  username,
-		FullName:  fullName,
-		Role:      role,
-		ExpiresAt: time.Now().Add(m.ttl),
+		Token:              token,
+		UserID:             userID,
+		Username:           username,
+		FullName:           fullName,
+		Role:               role,
+		MustChangePassword: mustChangePassword,
+		ExpiresAt:          time.Now().Add(m.ttl),
 	}
 	m.mu.Lock()
 	m.sessions[token] = sess
@@ -90,6 +92,26 @@ func (m *Manager) DeleteSession(token string) {
 	m.mu.Lock()
 	delete(m.sessions, token)
 	m.mu.Unlock()
+}
+
+// DeleteSessionsByUser removes all active sessions of one user (after deactivate, delete, or password reset).
+func (m *Manager) DeleteSessionsByUser(userID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for token, sess := range m.sessions {
+		if sess.UserID == userID {
+			delete(m.sessions, token)
+		}
+	}
+}
+
+// SetMustChangePassword updates the password-change flag on one active session.
+func (m *Manager) SetMustChangePassword(token string, value bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sess, ok := m.sessions[token]; ok {
+		sess.MustChangePassword = value
+	}
 }
 
 func (m *Manager) ClearAll() {

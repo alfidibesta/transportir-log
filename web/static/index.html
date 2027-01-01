@@ -32,9 +32,10 @@
       </form>
       <div class="login-hint">
         <strong>Akun Awal (Demo):</strong><br />
-        Admin: <code>admin</code> / <code>admin123</code> &bull; Operator: <code>operator</code> / <code>operator123</code>
+        Admin: <code>admin</code> / <code>admin123</code> &bull; Operator: <code>operator</code> / <code>operator123</code><br />
+        Password bawaan wajib diganti saat login pertama.
       </div>
-      <div class="muted" style="text-align:center;font-size:12px;margin-top:10px;">Transportir Log &amp; Blocklist v1.1.1</div>
+      <div class="muted" style="text-align:center;font-size:12px;margin-top:10px;">Transportir Log &amp; Blocklist v1.2.0</div>
     </div>
   </div>
 
@@ -127,10 +128,16 @@
             <div id="user-fullname" class="user-name">-</div>
             <div id="user-role" class="user-role">-</div>
           </div>
-          <button id="btn-logout" class="btn btn-ghost btn-sm" title="Keluar">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-            <span class="logout-text">Keluar</span>
-          </button>
+          <div style="display:flex;gap:4px;">
+            <button id="btn-open-password" class="btn btn-ghost btn-sm" title="Ganti Password">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>
+              <span class="logout-text">Password</span>
+            </button>
+            <button id="btn-logout" class="btn btn-ghost btn-sm" title="Keluar">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+              <span class="logout-text">Keluar</span>
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -425,8 +432,12 @@
         <div id="tab-users" class="tab-pane card hidden">
           <div class="card-head">
             <h3>Manajemen Akun Pengguna</h3>
-            <button id="btn-add-user" class="btn btn-primary btn-sm">+ Tambah Akun</button>
+            <div class="card-head-actions">
+              <button id="btn-change-password-users" class="btn btn-outline btn-sm">Ganti Password Saya</button>
+              <button id="btn-add-user" class="btn btn-primary btn-sm">+ Tambah Akun</button>
+            </div>
           </div>
+          <p class="muted mb-12">Akun baru dan akun yang password-nya direset wajib mengganti password saat login pertama. Akun yang dinonaktifkan atau dihapus langsung kehilangan akses.</p>
           <div id="users-table" class="table-wrap"></div>
           <div id="users-pager" class="pager"></div>
         </div>
@@ -578,7 +589,7 @@
                 <tr><td><strong>Operator</strong></td><td><code>operator</code></td><td><code>operator123</code></td><td>Check-In/Out, Riwayat Log, Cek Blocklist</td></tr>
               </tbody>
             </table>
-            <p class="muted" style="margin-top:10px;">Segera buat akun baru atau ganti password default melalui menu <strong>Master Data &rarr; Akun Pengguna</strong> sebelum dipakai penuh di operasional.</p>
+            <p class="muted" style="margin-top:10px;">Password bawaan wajib diganti saat login pertama. Anda juga dapat mengganti password kapan saja lewat tombol <strong>Password</strong> di pojok kiri bawah atau <strong>Ganti Password Saya</strong> di menu <strong>Master Data &rarr; Akun Pengguna</strong>. Admin dapat menonaktifkan atau menghapus akun pengguna di menu tersebut.</p>
           </div>
         </div>
       </section>
@@ -630,6 +641,41 @@
         <button id="btn-close-modal-form" class="btn btn-ghost btn-sm">&times;</button>
       </div>
       <div id="modal-form-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHANGE PASSWORD (SELF) -->
+  <div id="modal-password" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="password-modal-title">Ganti Password</h3>
+        <button type="button" id="btn-close-password-modal" class="btn btn-ghost btn-sm">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="password-modal-note" class="alert alert-danger hidden">
+          <strong>Wajib ganti password.</strong> Akun Anda masih memakai password bawaan. Ganti password terlebih dahulu sebelum memakai aplikasi.
+        </div>
+        <form id="password-form" class="form-stack">
+          <div class="field">
+            <label for="pw-current">Password Saat Ini *</label>
+            <input id="pw-current" type="password" autocomplete="current-password" required />
+          </div>
+          <div class="field">
+            <label for="pw-new">Password Baru (min. 8 karakter) *</label>
+            <input id="pw-new" type="password" minlength="8" autocomplete="new-password" required />
+          </div>
+          <div class="field">
+            <label for="pw-confirm">Ulangi Password Baru *</label>
+            <input id="pw-confirm" type="password" minlength="8" autocomplete="new-password" required />
+          </div>
+          <div id="password-error" class="alert alert-danger hidden"></div>
+          <div class="form-actions">
+            <button type="button" id="btn-password-logout" class="btn btn-outline hidden">Keluar</button>
+            <button type="button" id="btn-cancel-password" class="btn btn-outline">Batal</button>
+            <button type="submit" class="btn btn-primary">Simpan Password</button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 

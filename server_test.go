@@ -54,22 +54,59 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any, cookie 
 	return rr
 }
 
+// newTestPasswords are the passwords used after the forced first-login change.
+var newTestPasswords = map[string]string{
+	"admin":    "AdminBaru#2026",
+	"operator": "OperatorBaru#2026",
+}
+
 func loginAs(t *testing.T, h http.Handler, user, pass string) *http.Cookie {
 	t.Helper()
 	rr := doJSON(t, h, "POST", "/api/login", map[string]string{
 		"username": user,
 		"password": pass,
 	}, nil)
+	if rr.Code == http.StatusUnauthorized {
+		if np, ok := newTestPasswords[user]; ok {
+			pass = np
+			rr = doJSON(t, h, "POST", "/api/login", map[string]string{
+				"username": user,
+				"password": pass,
+			}, nil)
+		}
+	}
 	if rr.Code != http.StatusOK {
 		t.Fatalf("login %s failed: %d %s", user, rr.Code, rr.Body.String())
 	}
+	var resp struct {
+		User struct {
+			MustChangePassword bool `json:"must_change_password"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	var cookie *http.Cookie
 	for _, c := range rr.Result().Cookies() {
 		if c.Name == "transportir_session" {
-			return c
+			cookie = c
 		}
 	}
-	t.Fatalf("missing session cookie")
-	return nil
+	if cookie == nil {
+		t.Fatalf("missing session cookie")
+	}
+	if resp.User.MustChangePassword {
+		np := newTestPasswords[user]
+		if np == "" {
+			t.Fatalf("no test password for %s", user)
+		}
+		rr = doJSON(t, h, "POST", "/api/me/password", map[string]string{
+			"current_password": pass,
+			"new_password":     np,
+		}, cookie)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("forced password change for %s failed: %d %s", user, rr.Code, rr.Body.String())
+		}
+	}
+	return cookie
 }
 
 func TestFullWorkflow(t *testing.T) {
@@ -149,7 +186,7 @@ func TestFullWorkflow(t *testing.T) {
 		"plate_number":      "B9999ZZZ",
 		"action":            "OVERRIDE",
 		"override_username": "admin",
-		"override_password": "admin123",
+		"override_password": newTestPasswords["admin"],
 		"override_reason":   "Izin khusus manajer",
 	}, opCookie)
 	if rr.Code != http.StatusCreated {
@@ -313,3 +350,276 @@ func TestCSVTemplateAndImport(t *testing.T) {
 	}
 }
 
+func TestForcedPasswordChangeOnFirstLogin(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+
+	for _, account := range []struct {
+		username string
+		oldPass  string
+		newPass  string
+	}{
+		{"admin", "admin123", newTestPasswords["admin"]},
+		{"operator", "operator123", newTestPasswords["operator"]},
+	} {
+		// Login with the built-in password must succeed but flag the account.
+		rr := doJSON(t, h, "POST", "/api/login", map[string]string{
+			"username": account.username,
+			"password": account.oldPass,
+		}, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("login %s failed: %d %s", account.username, rr.Code, rr.Body.String())
+		}
+		var loginResp struct {
+			User struct {
+				MustChangePassword bool `json:"must_change_password"`
+			} `json:"user"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+		if !loginResp.User.MustChangePassword {
+			t.Fatalf("expected must_change_password=true for %s", account.username)
+		}
+		var cookie *http.Cookie
+		for _, c := range rr.Result().Cookies() {
+			if c.Name == "transportir_session" {
+				cookie = c
+			}
+		}
+		if cookie == nil {
+			t.Fatalf("missing session cookie for %s", account.username)
+		}
+
+		// Normal endpoints must be blocked until the password changes.
+		for _, ep := range []struct{ method, path string }{
+			{"GET", "/api/dashboard"},
+			{"GET", "/api/logs"},
+			{"GET", "/api/blocklist"},
+			{"POST", "/api/blocklist/check"},
+		} {
+			rr = doJSON(t, h, ep.method, ep.path, map[string]any{}, cookie)
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("%s %s should be blocked for %s, got %d", ep.method, ep.path, account.username, rr.Code)
+			}
+			var blocked struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(rr.Body.Bytes(), &blocked)
+			if blocked.Code != "PASSWORD_CHANGE_REQUIRED" {
+				t.Fatalf("expected code PASSWORD_CHANGE_REQUIRED, got %q", blocked.Code)
+			}
+		}
+
+		// /api/me stays reachable so the UI can show the forced form.
+		rr = doJSON(t, h, "GET", "/api/me", nil, cookie)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("/api/me failed while password change pending: %d", rr.Code)
+		}
+
+		// Invalid changes are rejected.
+		bad := []map[string]string{
+			{"current_password": "salah", "new_password": account.newPass},
+			{"current_password": account.oldPass, "new_password": account.oldPass},
+			{"current_password": account.oldPass, "new_password": "pendek"},
+			{"current_password": account.oldPass, "new_password": "operator123"},
+			{"current_password": account.oldPass, "new_password": "admin123"},
+		}
+		for _, body := range bad {
+			rr = doJSON(t, h, "POST", "/api/me/password", body, cookie)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for invalid password change %v, got %d %s", body, rr.Code, rr.Body.String())
+			}
+		}
+
+		// Valid change unlocks the app.
+		rr = doJSON(t, h, "POST", "/api/me/password", map[string]string{
+			"current_password": account.oldPass,
+			"new_password":     account.newPass,
+		}, cookie)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("password change for %s failed: %d %s", account.username, rr.Code, rr.Body.String())
+		}
+		rr = doJSON(t, h, "GET", "/api/dashboard", nil, cookie)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("dashboard should work after password change for %s, got %d", account.username, rr.Code)
+		}
+		rr = doJSON(t, h, "GET", "/api/me", nil, cookie)
+		var meResp struct {
+			User struct {
+				MustChangePassword bool `json:"must_change_password"`
+			} `json:"user"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &meResp)
+		if meResp.User.MustChangePassword {
+			t.Fatalf("must_change_password should be false after change for %s", account.username)
+		}
+
+		// The old built-in password no longer works; the new one logs in without the flag.
+		rr = doJSON(t, h, "POST", "/api/login", map[string]string{
+			"username": account.username,
+			"password": account.oldPass,
+		}, nil)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("old password should fail after change for %s, got %d", account.username, rr.Code)
+		}
+		rr = doJSON(t, h, "POST", "/api/login", map[string]string{
+			"username": account.username,
+			"password": account.newPass,
+		}, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("new password login failed for %s: %d %s", account.username, rr.Code, rr.Body.String())
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+		if loginResp.User.MustChangePassword {
+			t.Fatalf("new password login should not require change for %s", account.username)
+		}
+
+		var flag int
+		if err := store.DB().QueryRow(`SELECT must_change_password FROM users WHERE username = ?`, account.username).Scan(&flag); err != nil {
+			t.Fatalf("read flag: %v", err)
+		}
+		if flag != 0 {
+			t.Fatalf("db flag should be cleared for %s", account.username)
+		}
+	}
+
+	var auditCount int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM audit_trails WHERE action = 'CHANGE_PASSWORD'`).Scan(&auditCount); err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if auditCount < 2 {
+		t.Fatalf("expected CHANGE_PASSWORD audit rows, got %d", auditCount)
+	}
+}
+
+func TestAdminDeactivateAndDeleteUser(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+
+	// Short password is rejected.
+	rr := doJSON(t, h, "POST", "/api/users", map[string]string{
+		"username": "kasir", "full_name": "Kasir Pos", "password": "pendek", "role": "OPERATOR",
+	}, adminCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short password, got %d", rr.Code)
+	}
+
+	// Create new operator account.
+	rr = doJSON(t, h, "POST", "/api/users", map[string]string{
+		"username": "kasir", "full_name": "Kasir Pos", "password": "KasirBaru#2026", "role": "OPERATOR",
+	}, adminCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create user failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &created)
+	if created.ID == 0 {
+		t.Fatalf("missing new user id")
+	}
+	userPath := "/api/users/" + strconv.FormatInt(created.ID, 10)
+
+	// New account must change its admin-chosen password on first login.
+	rr = doJSON(t, h, "POST", "/api/login", map[string]string{"username": "kasir", "password": "KasirBaru#2026"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("kasir login failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var loginResp struct {
+		User struct {
+			MustChangePassword bool `json:"must_change_password"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	if !loginResp.User.MustChangePassword {
+		t.Fatalf("new account should require password change on first login")
+	}
+	var kasirCookie *http.Cookie
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == "transportir_session" {
+			kasirCookie = c
+		}
+	}
+	rr = doJSON(t, h, "POST", "/api/me/password", map[string]string{
+		"current_password": "KasirBaru#2026", "new_password": "KasirSendiri#2026",
+	}, kasirCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("kasir change password failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "GET", "/api/dashboard", nil, kasirCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("kasir dashboard failed after password change: %d", rr.Code)
+	}
+
+	// Admin deactivates the account: active session is revoked and login is blocked.
+	rr = doJSON(t, h, "PUT", userPath, map[string]any{
+		"full_name": "Kasir Pos", "role": "OPERATOR", "is_active": false,
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("deactivate failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "GET", "/api/dashboard", nil, kasirCookie)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("deactivated user session should be revoked, got %d", rr.Code)
+	}
+	rr = doJSON(t, h, "POST", "/api/login", map[string]string{"username": "kasir", "password": "KasirSendiri#2026"}, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("deactivated user should not log in, got %d", rr.Code)
+	}
+
+	// Admin reactivates, then resets password: reset forces change again.
+	rr = doJSON(t, h, "PUT", userPath, map[string]any{
+		"full_name": "Kasir Pos", "role": "OPERATOR", "is_active": true,
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("reactivate failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "PUT", userPath, map[string]any{
+		"full_name": "Kasir Pos", "role": "OPERATOR", "is_active": true, "password": "ResetBaru#2026",
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("password reset failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "POST", "/api/login", map[string]string{"username": "kasir", "password": "ResetBaru#2026"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login after reset failed: %d %s", rr.Code, rr.Body.String())
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	if !loginResp.User.MustChangePassword {
+		t.Fatalf("password reset by admin should require change on next login")
+	}
+
+	// Delete the account.
+	rr = doJSON(t, h, "DELETE", userPath, nil, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete user failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doJSON(t, h, "POST", "/api/login", map[string]string{"username": "kasir", "password": "ResetBaru#2026"}, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted user should not log in, got %d", rr.Code)
+	}
+	var count int
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM users WHERE id = ?`, created.ID).Scan(&count)
+	if count != 0 {
+		t.Fatalf("deleted user still in database")
+	}
+
+	// Admin cannot deactivate or delete their own account.
+	var adminID int64
+	_ = store.DB().QueryRow(`SELECT id FROM users WHERE username = 'admin'`).Scan(&adminID)
+	adminPath := "/api/users/" + strconv.FormatInt(adminID, 10)
+	rr = doJSON(t, h, "DELETE", adminPath, nil, adminCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("admin should not delete self, got %d", rr.Code)
+	}
+	rr = doJSON(t, h, "PUT", adminPath, map[string]any{
+		"full_name": "Administrator", "role": "ADMIN", "is_active": false,
+	}, adminCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("admin should not deactivate self, got %d", rr.Code)
+	}
+
+	// Operator cannot deactivate or delete users.
+	rr = doJSON(t, h, "DELETE", adminPath, nil, loginAs(t, h, "operator", "operator123"))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("operator should not delete users, got %d", rr.Code)
+	}
+}

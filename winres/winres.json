@@ -9,7 +9,7 @@
       "0421": {
         "identity": {
           "name": "TransportirLog",
-          "version": "1.3.0.0"
+          "version": "1.3.1.0"
         },
         "description": "Transportir Log & Blocklist",
         "minimum-os": "win7",
@@ -33,22 +33,22 @@
     "#1": {
       "0421": {
         "fixed": {
-          "file_version": "1.3.0.0",
-          "product_version": "1.3.0.0"
+          "file_version": "1.3.1.0",
+          "product_version": "1.3.1.0"
         },
         "info": {
           "0421": {
             "Comments": "Aplikasi log keluar-masuk transportir dan blocklist orang masuk",
             "CompanyName": "alfidibesta",
             "FileDescription": "Transportir Log & Blocklist",
-            "FileVersion": "1.3.0.0",
+            "FileVersion": "1.3.1.0",
             "InternalName": "transportir-log",
             "LegalCopyright": "Copyright (c) 2026 alfidibesta. All rights reserved.",
             "LegalTrademarks": "",
             "OriginalFilename": "transportir-log.exe",
             "PrivateBuild": "",
             "ProductName": "Transportir Log & Blocklist",
-            "ProductVersion": "1.3.0.0",
+            "ProductVersion": "1.3.1.0",
             "SpecialBuild": ""
           }
         }

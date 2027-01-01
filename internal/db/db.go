@@ -471,13 +471,24 @@ func (s *Store) WriteAudit(userID int64, username, action, entityType string, en
 	`, uid, username, action, entityType, eid, oldStr, newStr, note)
 }
 
+// normalizeIdentifier uppercases the value and removes spaces, dots, and hyphens.
+func normalizeIdentifier(v string) string {
+	v = strings.ToUpper(strings.TrimSpace(v))
+	var b strings.Builder
+	for _, r := range v {
+		switch r {
+		case ' ', '\t', '\n', '\r', '\u00a0', '.', '-':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func NormalizePlate(plate string) string {
-	plate = strings.ToUpper(strings.TrimSpace(plate))
-	plate = strings.ReplaceAll(plate, " ", "")
-	plate = strings.ReplaceAll(plate, "-", "")
-	return plate
+	return normalizeIdentifier(plate)
 }
 
 func NormalizeID(id string) string {
-	return strings.ToUpper(strings.TrimSpace(id))
+	return normalizeIdentifier(id)
 }

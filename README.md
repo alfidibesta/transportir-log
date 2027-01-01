@@ -2,7 +2,7 @@
 
 Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
 
-> **Download Aplikasi (`.exe`) — Versi 1.3.0:** Buka halaman [**Releases → v1.3.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Download Aplikasi (`.exe`) — Versi 1.3.1:** Buka halaman [**Releases → v1.3.1**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
 > **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
 
 ---
@@ -137,6 +137,7 @@ Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 ---
 
 ## Riwayat Versi
+- **v1.3.1** — Perbaikan blocklist: normalisasi NIK/No. Polisi kini membuang spasi, titik, dan tanda hubung; import CSV blocklist melewati data duplikat (aktif maupun di dalam file yang sama). Lihat [catatan rilis v1.3.1](docs/releases/v1.3.1.md).
 - **v1.3.0** — Cegah Check-In ganda untuk NIK atau No. Polisi yang masih berstatus DI DALAM (peringatan dengan pilihan Lanjut atau Batal), Admin dapat mengedit master data transportir/supir/kendaraan, dan audit trail untuk setiap edit master data. Lihat [catatan rilis v1.3.0](docs/releases/v1.3.0.md).
 - **v1.2.0** — Wajib ganti password bawaan saat login pertama untuk Admin dan Operator, tombol ganti password sendiri, Admin dapat menonaktifkan dan menghapus akun pengguna, password baru minimal 8 karakter. Lihat [catatan rilis v1.2.0](docs/releases/v1.2.0.md).
 - **v1.1.1** — Ikon aplikasi (`.exe`, favicon, logo di halaman login & sidebar), update Go ke 1.27.5, update dependensi. Lihat [catatan rilis v1.1.1](docs/releases/v1.1.1.md).

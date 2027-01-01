@@ -351,6 +351,76 @@ func TestCSVTemplateAndImport(t *testing.T) {
 	}
 }
 
+func TestBlocklistNormalizationAndCSVDuplicateSkip(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+
+	// Row 2 repeats row 1's ID with different separators, so it is a duplicate.
+	blCSV := "Nama Lengkap,Tipe ID,No. Identitas,No. Polisi,Transportir,Kategori,Alasan,Tingkat Risiko,Jenis Blokir,Mulai,Berakhir,Bukti/Catatan\n" +
+		"Import Normalisasi,KTP,3201.9900.0001-11,B 9900-XYZ,PT Import,Pelanggaran K3,Uji normalisasi,HIGH,PERMANENT,2026-01-01,,BA-NORM\n" +
+		"Import Normalisasi,KTP,3201 9900 0001 11,,PT Import,Pelanggaran K3,Duplikat dalam file,HIGH,PERMANENT,2026-01-01,,BA-NORM\n"
+
+	importOne := func() (int, int, int) {
+		rr := doMultipartCSV(t, h, "/api/blocklist/import/csv", "bl.csv", blCSV, adminCookie)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("blocklist import failed: %d %s", rr.Code, rr.Body.String())
+		}
+		var res struct {
+			Imported   int `json:"imported"`
+			Skipped    int `json:"skipped"`
+			Duplicates int `json:"duplicates"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &res)
+		return res.Imported, res.Skipped, res.Duplicates
+	}
+
+	if imp, skp, dup := importOne(); imp != 1 || skp != 1 || dup != 1 {
+		t.Fatalf("first import: imported=%d skipped=%d duplicates=%d, want 1/1/1", imp, skp, dup)
+	}
+	if imp, skp, dup := importOne(); imp != 0 || skp != 2 || dup != 2 {
+		t.Fatalf("second import: imported=%d skipped=%d duplicates=%d, want 0/2/2", imp, skp, dup)
+	}
+
+	var count int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM blocklist WHERE id_number = ?`, "32019900000111").Scan(&count); err != nil {
+		t.Fatalf("count blocklist: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 stored row, got %d", count)
+	}
+	var storedPlate string
+	if err := store.DB().QueryRow(`SELECT plate_number FROM blocklist WHERE id_number = ?`, "32019900000111").Scan(&storedPlate); err != nil {
+		t.Fatalf("read plate: %v", err)
+	}
+	if storedPlate != "B9900XYZ" {
+		t.Fatalf("normalized plate = %q, want B9900XYZ", storedPlate)
+	}
+
+	// A check-in lookup with messy formatting must still match both ID and plate.
+	rr := doJSON(t, h, "POST", "/api/blocklist/check", map[string]any{
+		"full_name":    "",
+		"id_number":    "3201.9900-0001 11",
+		"plate_number": "b 9900.xyz",
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("blocklist check failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var check struct {
+		Blocked  bool `json:"blocked"`
+		HasExact bool `json:"has_exact"`
+		Matches  []struct {
+			MatchType string `json:"match_type"`
+		} `json:"matches"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &check)
+	if !check.Blocked || !check.HasExact || len(check.Matches) == 0 {
+		t.Fatalf("expected exact block match, got %+v", check)
+	}
+	if check.Matches[0].MatchType != "EXACT_ID+EXACT_PLATE" {
+		t.Fatalf("match_type = %q, want EXACT_ID+EXACT_PLATE", check.Matches[0].MatchType)
+	}
+}
+
 func TestForcedPasswordChangeOnFirstLogin(t *testing.T) {
 	h, store, _, _ := setupTestServer(t)
 

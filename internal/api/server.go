@@ -728,6 +728,11 @@ func csvCell(row []string, idx int) string {
 	return strings.TrimSpace(row[idx])
 }
 
+// blocklistNameKey builds a fallback duplicate key for entries without ID or plate.
+func blocklistNameKey(fullName, category string) string {
+	return strings.ToLower(strings.TrimSpace(fullName)) + "|" + strings.ToLower(strings.TrimSpace(category))
+}
+
 func (s *Server) handleTemplateBlocklistCSV(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="template-import-blocklist.csv"`)
@@ -759,8 +764,35 @@ func (s *Server) handleImportBlocklistCSV(w http.ResponseWriter, r *http.Request
 
 	imported := 0
 	skipped := 0
+	duplicates := 0
 	errs := make([]string, 0)
 	today := time.Now().Format("2006-01-02")
+
+	// Mark expired temporary blocks first so they do not count as duplicates.
+	_, _ = s.store.ExpireOldBlocks()
+
+	// Existing active entries become duplicate keys for this import.
+	seenIDs := make(map[string]bool)
+	seenPlates := make(map[string]bool)
+	seenNames := make(map[string]bool)
+	if existing, err := s.store.DB().Query(`SELECT full_name, id_number, plate_number, category FROM blocklist WHERE status = 'ACTIVE'`); err == nil {
+		for existing.Next() {
+			var fn, idNum, plate, cat string
+			if existing.Scan(&fn, &idNum, &plate, &cat) != nil {
+				continue
+			}
+			if v := db.NormalizeID(idNum); v != "" {
+				seenIDs[v] = true
+			}
+			if v := db.NormalizePlate(plate); v != "" {
+				seenPlates[v] = true
+			}
+			if db.NormalizeID(idNum) == "" && db.NormalizePlate(plate) == "" {
+				seenNames[blocklistNameKey(fn, cat)] = true
+			}
+		}
+		existing.Close()
+	}
 
 	for i := 1; i < len(rows); i++ {
 		row := rows[i]
@@ -813,6 +845,19 @@ func (s *Server) handleImportBlocklistCSV(w http.ResponseWriter, r *http.Request
 			continue
 		}
 
+		nameKey := blocklistNameKey(fullName, category)
+		isDuplicate := (idNumber != "" && seenIDs[idNumber]) ||
+			(plateNumber != "" && seenPlates[plateNumber]) ||
+			(idNumber == "" && plateNumber == "" && seenNames[nameKey])
+		if isDuplicate {
+			skipped++
+			duplicates++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("Baris %d: duplikat data blocklist aktif (No. Identitas/No. Polisi/Nama sudah terdaftar), dilewati.", i+1))
+			}
+			continue
+		}
+
 		status := "ACTIVE"
 		if blockType == "TEMPORARY" && endDate < today {
 			status = "EXPIRED"
@@ -829,18 +874,28 @@ func (s *Server) handleImportBlocklistCSV(w http.ResponseWriter, r *http.Request
 			}
 			continue
 		}
+		if idNumber != "" {
+			seenIDs[idNumber] = true
+		}
+		if plateNumber != "" {
+			seenPlates[plateNumber] = true
+		}
+		if idNumber == "" && plateNumber == "" {
+			seenNames[nameKey] = true
+		}
 		imported++
 	}
 
 	s.store.WriteAudit(sess.UserID, sess.Username, "IMPORT_BLOCKLIST", "BLOCKLIST", 0, nil,
-		map[string]any{"imported": imported, "skipped": skipped},
-		fmt.Sprintf("Import CSV blocklist: %d berhasil, %d dilewati", imported, skipped))
+		map[string]any{"imported": imported, "skipped": skipped, "duplicates": duplicates},
+		fmt.Sprintf("Import CSV blocklist: %d berhasil, %d dilewati (%d duplikat)", imported, skipped, duplicates))
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"imported": imported,
-		"skipped":  skipped,
-		"errors":   errs,
+		"ok":         true,
+		"imported":   imported,
+		"skipped":    skipped,
+		"duplicates": duplicates,
+		"errors":     errs,
 	})
 }
 

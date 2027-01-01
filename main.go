@@ -24,7 +24,7 @@ import (
 )
 
 // version adalah versi aplikasi. Samakan dengan winres/winres.json dan README.
-var version = "1.3.1"
+var version = "1.3.2"
 
 //go:embed web/static/*
 var embeddedFiles embed.FS

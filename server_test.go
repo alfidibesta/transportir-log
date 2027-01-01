@@ -492,6 +492,96 @@ func TestManualBlocklistDuplicateRejected(t *testing.T) {
 	}
 }
 
+func TestUpdateBlocklistDuplicateRejected(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+
+	create := func(body map[string]any) int64 {
+		rr := doJSON(t, h, "POST", "/api/blocklist", body, adminCookie)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("create failed: %d %s", rr.Code, rr.Body.String())
+		}
+		var res struct {
+			ID int64 `json:"id"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &res)
+		return res.ID
+	}
+	id1 := create(map[string]any{
+		"full_name": "Baris Satu", "id_number": "3201.7700.0003-33",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	id2 := create(map[string]any{
+		"full_name": "Baris Dua", "id_number": "3201.7700.0004-44",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+
+	put := func(id int64, body map[string]any) *httptest.ResponseRecorder {
+		return doJSON(t, h, "PUT", "/api/blocklist/"+strconv.FormatInt(id, 10), body, adminCookie)
+	}
+
+	// Editing row 2 to use row 1's NIK (different separators) must fail.
+	rr := put(id2, map[string]any{
+		"full_name": "Baris Dua", "id_number": "3201 7700 0003 33",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate NIK on update: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+
+	// Editing row 1 with its own NIK (same or different format) must succeed.
+	rr = put(id1, map[string]any{
+		"full_name": "Baris Satu", "id_number": "32017700000333",
+		"category": "Pelanggaran K3", "reason": "Uji ubah diri sendiri", "block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("self update should succeed: got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Plate duplicate against another active row must fail.
+	id3 := create(map[string]any{
+		"full_name": "Baris Tiga", "plate_number": "B 7700-AAA",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	rr = put(id3, map[string]any{
+		"full_name": "Baris Tiga", "plate_number": "b7700aaa",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("self update with own plate should succeed: got %d %s", rr.Code, rr.Body.String())
+	}
+	rr = put(id2, map[string]any{
+		"full_name": "Baris Dua", "id_number": "32017700000444", "plate_number": "B.7700 AAA",
+		"category": "Pelanggaran K3", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate plate on update: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+
+	// Name + category duplicate without IDs against another active row must fail.
+	id4 := create(map[string]any{
+		"full_name": "Nama Sama", "category": "Lainnya", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	id5 := create(map[string]any{
+		"full_name": "Nama Beda", "category": "Lainnya", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	rr = put(id5, map[string]any{
+		"full_name": " nama sama ", "category": "lainnya", "reason": "Uji", "block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate name on update: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+	_ = id4
+
+	var count int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM blocklist WHERE id_number = ?`, "32017700000333").Scan(&count); err != nil {
+		t.Fatalf("count blocklist: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 stored row with NIK, got %d", count)
+	}
+}
+
 func TestForcedPasswordChangeOnFirstLogin(t *testing.T) {
 	h, store, _, _ := setupTestServer(t)
 

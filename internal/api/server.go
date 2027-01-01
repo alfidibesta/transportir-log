@@ -524,12 +524,19 @@ func (s *Server) handleListBlocklist(w http.ResponseWriter, r *http.Request, ses
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }
 
-// blocklistActiveKeys loads normalized ID, plate, and name duplicate keys from active entries.
-func (s *Server) blocklistActiveKeys() (seenIDs, seenPlates, seenNames map[string]bool) {
+// blocklistActiveKeys loads normalized ID, plate, and name duplicate keys from active
+// entries. Rows with id equal to excludeID are skipped when excludeID > 0.
+func (s *Server) blocklistActiveKeys(excludeID int64) (seenIDs, seenPlates, seenNames map[string]bool) {
 	seenIDs = make(map[string]bool)
 	seenPlates = make(map[string]bool)
 	seenNames = make(map[string]bool)
-	existing, err := s.store.DB().Query(`SELECT full_name, id_number, plate_number, category FROM blocklist WHERE status = 'ACTIVE'`)
+	query := `SELECT full_name, id_number, plate_number, category FROM blocklist WHERE status = 'ACTIVE'`
+	args := []any{}
+	if excludeID > 0 {
+		query += ` AND id != ?`
+		args = append(args, excludeID)
+	}
+	existing, err := s.store.DB().Query(query, args...)
 	if err != nil {
 		return
 	}
@@ -586,7 +593,7 @@ func (s *Server) handleCreateBlocklist(w http.ResponseWriter, r *http.Request, s
 
 	// Mark expired temporary blocks first so they do not count as duplicates.
 	_, _ = s.store.ExpireOldBlocks()
-	seenIDs, seenPlates, seenNames := s.blocklistActiveKeys()
+	seenIDs, seenPlates, seenNames := s.blocklistActiveKeys(0)
 	if (req.IDNumber != "" && seenIDs[req.IDNumber]) ||
 		(req.PlateNumber != "" && seenPlates[req.PlateNumber]) ||
 		(req.IDNumber == "" && req.PlateNumber == "" && seenNames[blocklistNameKey(req.FullName, req.Category)]) {
@@ -624,6 +631,15 @@ func (s *Server) handleUpdateBlocklist(w http.ResponseWriter, r *http.Request, s
 	req.FullName = strings.TrimSpace(req.FullName)
 	req.IDNumber = db.NormalizeID(req.IDNumber)
 	req.PlateNumber = db.NormalizePlate(req.PlateNumber)
+	if req.IDType == "" {
+		req.IDType = "KTP"
+	}
+	if req.Severity == "" {
+		req.Severity = "HIGH"
+	}
+	if req.BlockType == "" {
+		req.BlockType = "PERMANENT"
+	}
 	if req.FullName == "" || strings.TrimSpace(req.Category) == "" || strings.TrimSpace(req.Reason) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama, kategori, dan alasan wajib diisi."})
 		return
@@ -635,6 +651,16 @@ func (s *Server) handleUpdateBlocklist(w http.ResponseWriter, r *http.Request, s
 	status := "ACTIVE"
 	if req.BlockType == "TEMPORARY" && req.EndDate < time.Now().Format("2006-01-02") {
 		status = "EXPIRED"
+	}
+
+	// Reject duplicates against other active entries, but skip the row being edited.
+	_, _ = s.store.ExpireOldBlocks()
+	seenIDs, seenPlates, seenNames := s.blocklistActiveKeys(id)
+	if (req.IDNumber != "" && seenIDs[req.IDNumber]) ||
+		(req.PlateNumber != "" && seenPlates[req.PlateNumber]) ||
+		(req.IDNumber == "" && req.PlateNumber == "" && seenNames[blocklistNameKey(req.FullName, req.Category)]) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "Data blocklist aktif dengan No. Identitas, No. Polisi, atau Nama dan kategori yang sama sudah terdaftar."})
+		return
 	}
 	_, err = s.store.DB().Exec(`
 		UPDATE blocklist
@@ -810,7 +836,7 @@ func (s *Server) handleImportBlocklistCSV(w http.ResponseWriter, r *http.Request
 	_, _ = s.store.ExpireOldBlocks()
 
 	// Existing active entries become duplicate keys for this import.
-	seenIDs, seenPlates, seenNames := s.blocklistActiveKeys()
+	seenIDs, seenPlates, seenNames := s.blocklistActiveKeys(0)
 
 	for i := 1; i < len(rows); i++ {
 		row := rows[i]

@@ -35,7 +35,7 @@
         Admin: <code>admin</code> / <code>admin123</code> &bull; Operator: <code>operator</code> / <code>operator123</code><br />
         Password bawaan wajib diganti saat login pertama.
       </div>
-      <div class="muted" style="text-align:center;font-size:12px;margin-top:10px;">Transportir Log &amp; Blocklist v1.2.0</div>
+      <div class="muted" style="text-align:center;font-size:12px;margin-top:10px;">Transportir Log &amp; Blocklist v1.3.0</div>
     </div>
   </div>
 
@@ -418,13 +418,13 @@
         </div>
 
         <div id="tab-drivers" class="tab-pane card hidden">
-          <div class="card-head"><h3>Daftar Supir (Otomatis dari Log Check-In)</h3></div>
+          <div class="card-head"><h3>Daftar Supir (Otomatis dari Log Check-In, dapat disesuaikan Admin)</h3></div>
           <div id="drivers-table" class="table-wrap"></div>
           <div id="drivers-pager" class="pager"></div>
         </div>
 
         <div id="tab-vehicles" class="tab-pane card hidden">
-          <div class="card-head"><h3>Daftar Kendaraan (Otomatis dari Log Check-In)</h3></div>
+          <div class="card-head"><h3>Daftar Kendaraan (Otomatis dari Log Check-In, dapat disesuaikan Admin)</h3></div>
           <div id="vehicles-table" class="table-wrap"></div>
           <div id="vehicles-pager" class="pager"></div>
         </div>
@@ -531,6 +531,7 @@
               <li>Buka menu <strong>Check-In / Keluar</strong>.</li>
               <li>Isi <strong>Perusahaan Transportir</strong>, <strong>No. Polisi</strong>, <strong>No. KTP/SIM (NIK)</strong>, dan <strong>Nama Supir</strong>. Sistem akan mengecek daftar blocklist secara otomatis saat mengetik.</li>
               <li>Jika aman, klik <strong>Simpan Check-In</strong>. Kendaraan akan muncul di daftar <strong>Sedang di Dalam</strong>.</li>
+              <li>Jika NIK atau No. Polisi masih berstatus <strong>DI DALAM</strong>, sistem menampilkan peringatan Check-In ganda. Pilih <strong>Batal</strong> atau <strong>Lanjut Check-In</strong>.</li>
               <li>Untuk mengubah catatan setelah Check-In disimpan, buka <strong>Riwayat Log</strong> lalu klik <strong>Edit Catatan</strong> di kolom <strong>Aksi</strong>.</li>
               <li>Saat kendaraan selesai dan meninggalkan area, klik tombol <strong>Check-Out</strong> dari panel <em>Check-Out Cepat</em> atau halaman <strong>Sedang di Dalam</strong>, isi <strong>Keterangan Check-Out</strong> (wajib), lalu klik <strong>Simpan Check-Out</strong>.</li>
             </ol>
@@ -629,6 +630,23 @@
         <button id="btn-toggle-override" class="btn btn-warning">Override Admin</button>
         <button id="btn-confirm-override" class="btn btn-purple hidden">Simpan Override Masuk</button>
         <button id="btn-deny-entry" class="btn btn-danger">Tolak Masuk &amp; Catat Log</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DUPLICATE CHECK-IN WARNING -->
+  <div id="modal-duplicate" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Peringatan: NIK / No. Polisi Masih di Dalam</h3>
+      </div>
+      <div class="modal-body">
+        <p class="mb-12">Data berikut masih berstatus <strong>DI DALAM</strong> (belum Check-Out). Periksa kembali sebelum melanjutkan Check-In.</p>
+        <div id="duplicate-details"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-duplicate" class="btn btn-outline">Batal</button>
+        <button id="btn-confirm-duplicate" class="btn btn-warning">Lanjut Check-In</button>
       </div>
     </div>
   </div>

@@ -2,7 +2,7 @@
 
 Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen log keluar-masuk transportir dan **daftar blokir (blocklist) orang masuk**, lengkap dengan **auto-backup database otomatis**.
 
-> **Download Aplikasi (`.exe`) — Versi 1.2.0:** Buka halaman [**Releases → v1.2.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
+> **Download Aplikasi (`.exe`) — Versi 1.3.0:** Buka halaman [**Releases → v1.3.0**](https://github.com/alfidibesta/transportir-log/releases/latest) atau unduh langsung dari [`dist/transportir-log.exe`](dist/transportir-log.exe).
 > **Spesifikasi / Draft Prompt (`.md`):** [`docs/draft-prompt-log-transportir.md`](docs/draft-prompt-log-transportir.md).
 
 ---
@@ -28,6 +28,8 @@ Aplikasi desktop **ringan, single-file `.exe`, offline-first** untuk manajemen l
   - Password bawaan (`admin123` / `operator123`) **wajib diganti saat login pertama**. Aplikasi memblokir menu lain sampai password diganti.
   - Setiap pengguna dapat mengganti password sendiri lewat tombol **Password** di sidebar atau **Ganti Password Saya** di menu **Master Data → Akun Pengguna**. Password baru minimal 8 karakter dan tidak boleh memakai password bawaan.
   - Admin dapat **menonaktifkan** (sesi langsung berakhir dan tidak bisa login), **mengaktifkan kembali**, dan **menghapus** akun pengguna. Akun baru atau hasil reset password Admin wajib ganti password saat login berikutnya.
+- **Cegah Check-In Ganda:** Jika NIK atau No. Polisi masih berstatus **DI DALAM** (belum Check-Out), Check-In menampilkan peringatan berisi data log aktif. Petugas dapat memilih **Batal** atau **Lanjut Check-In**. Pilihan lanjut tercatat di Audit Trail (`CHECKIN_DUPLICATE_CONFIRMED`).
+- **Edit Master Data (Admin):** Di menu **Master Data**, Admin dapat mengedit data **Perusahaan Transportir**, **Supir**, dan **Kendaraan** (tombol **Edit**). Operator hanya dapat melihat. Setiap edit tercatat di Audit Trail (`UPDATE_TRANSPORTER`, `UPDATE_DRIVER`, `UPDATE_VEHICLE`) lengkap dengan nilai lama dan baru.
 - **Check-Out Wajib Keterangan & Edit Catatan:**
   - Setiap Check-Out wajib mengisi **Keterangan Check-Out** (mis. kondisi segel atau barang). Server menolak Check-Out tanpa keterangan.
   - Catatan log bisa diubah setelah Check-In disimpan lewat tombol **Edit Catatan** di halaman **Riwayat Log**. Catatan kosong mengosongkan catatan.
@@ -105,8 +107,8 @@ C:\Apps\TransportirLog\
 - **Import Massal Blocklist (Admin):** Klik **Template CSV** untuk mengunduh contoh format, isi di Excel, lalu klik **Import CSV**.
 
 ### 4. Mengelola Akun & Master Data
-- **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/hapus/import CSV massal + **Template CSV** oleh Admin).
-- **Supir & Kendaraan:** Terisi otomatis setiap ada Check-In baru.
+- **Transportir:** Menu **Master Data → Perusahaan Transportir** (tambah/edit/hapus/import CSV massal + **Template CSV** oleh Admin).
+- **Supir & Kendaraan:** Terisi otomatis setiap ada Check-In baru. Admin dapat menyesuaikan data lewat tombol **Edit** di tab **Data Supir** dan **Data Kendaraan**. Semua edit tercatat di **Audit Trail**.
 - **Akun Pengguna:** Menu **Master Data → Akun Pengguna** (khusus Admin) untuk menambah akun operator pos atau admin baru, menonaktifkan/mengaktifkan kembali akun, serta menghapus akun. Tombol **Ganti Password Saya** di menu yang sama dipakai untuk mengganti password sendiri (semua pengguna juga bisa memakai tombol **Password** di pojok kiri bawah sidebar).
 
 ### 5. Export Laporan, Pencarian, Pagination & Tutorial
@@ -135,6 +137,7 @@ Data Anda aman karena terpisah di folder `data/` dan `backups/`:
 ---
 
 ## Riwayat Versi
+- **v1.3.0** — Cegah Check-In ganda untuk NIK atau No. Polisi yang masih berstatus DI DALAM (peringatan dengan pilihan Lanjut atau Batal), Admin dapat mengedit master data transportir/supir/kendaraan, dan audit trail untuk setiap edit master data. Lihat [catatan rilis v1.3.0](docs/releases/v1.3.0.md).
 - **v1.2.0** — Wajib ganti password bawaan saat login pertama untuk Admin dan Operator, tombol ganti password sendiri, Admin dapat menonaktifkan dan menghapus akun pengguna, password baru minimal 8 karakter. Lihat [catatan rilis v1.2.0](docs/releases/v1.2.0.md).
 - **v1.1.1** — Ikon aplikasi (`.exe`, favicon, logo di halaman login & sidebar), update Go ke 1.27.5, update dependensi. Lihat [catatan rilis v1.1.1](docs/releases/v1.1.1.md).
 - **v1.1.0** — Edit catatan setelah Check-In, Check-Out wajib keterangan, Import CSV + Template, Pagination tabel, Tutorial di dalam aplikasi, dan detail file `.exe` (versi file, nama produk, versi produk, hak cipta, bahasa). Lihat [catatan rilis v1.1.0](docs/releases/v1.1.0.md).

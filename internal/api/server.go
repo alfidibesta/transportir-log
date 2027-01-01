@@ -81,7 +81,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/transporters/{id}", s.requireAdmin(s.handleUpdateTransporter))
 	s.mux.HandleFunc("DELETE /api/transporters/{id}", s.requireAdmin(s.handleDeleteTransporter))
 	s.mux.HandleFunc("GET /api/drivers", s.requireAuth(s.handleListDrivers))
+	s.mux.HandleFunc("PUT /api/drivers/{id}", s.requireAdmin(s.handleUpdateDriver))
 	s.mux.HandleFunc("GET /api/vehicles", s.requireAuth(s.handleListVehicles))
+	s.mux.HandleFunc("PUT /api/vehicles/{id}", s.requireAdmin(s.handleUpdateVehicle))
 
 	// Users (Admin only)
 	s.mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
@@ -974,6 +976,7 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, sess *aut
 		OverrideUsername   string `json:"override_username"`
 		OverridePassword   string `json:"override_password"`
 		OverrideReason     string `json:"override_reason"`
+		ConfirmDuplicate   bool   `json:"confirm_duplicate"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Format data tidak valid."})
@@ -1062,6 +1065,28 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, sess *aut
 		return
 	}
 
+	// Prevent duplicate Check-In when the NIK or plate is still INSIDE.
+	// The operator must confirm the warning (confirm_duplicate=true) to continue.
+	duplicateConfirmed := false
+	if action != "DENY" {
+		duplicates, err := s.findActiveDuplicates(req.DriverIDNumber, req.PlateNumber)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if len(duplicates) > 0 {
+			if !req.ConfirmDuplicate {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":      "NIK atau No. Polisi ini masih berstatus DI DALAM (belum Check-Out). Periksa kembali sebelum melanjutkan Check-In.",
+					"duplicate":  true,
+					"duplicates": duplicates,
+				})
+				return
+			}
+			duplicateConfirmed = true
+		}
+	}
+
 	now := time.Now()
 	nowStr := now.Format("2006-01-02 15:04:05")
 	logCode := fmt.Sprintf("LOG-%s-%03d", now.Format("20060102-150405"), now.Nanosecond()%1000)
@@ -1130,6 +1155,9 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, sess *aut
 	} else if status == "OVERRIDE_ADMIN" {
 		s.store.WriteAudit(sess.UserID, sess.Username, "CHECKIN_OVERRIDE_ADMIN", "ACCESS_LOG", logID, nil, map[string]any{"driver": req.DriverName, "plate": req.PlateNumber, "override_reason": overrideReason}, "Override Admin: "+overrideReason)
 	}
+	if duplicateConfirmed {
+		s.store.WriteAudit(sess.UserID, sess.Username, "CHECKIN_DUPLICATE_CONFIRMED", "ACCESS_LOG", logID, nil, map[string]any{"driver": req.DriverName, "plate": req.PlateNumber, "id_number": req.DriverIDNumber}, "Check-In dilanjutkan meski NIK/No. Polisi masih berstatus DI DALAM")
+	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":       true,
@@ -1137,6 +1165,33 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, sess *aut
 		"log_code": logCode,
 		"status":   status,
 	})
+}
+
+func (s *Server) findActiveDuplicates(driverIDNumber, plateNumber string) ([]map[string]any, error) {
+	rows, err := s.store.DB().Query(`
+		SELECT id, log_code, transporter_name, driver_name, driver_id_number, plate_number, check_in_at, status
+		FROM access_logs
+		WHERE status IN ('INSIDE', 'OVERRIDE_ADMIN') AND check_out_at IS NULL
+		  AND (driver_id_number = ? OR plate_number = ?)
+		ORDER BY check_in_at DESC
+	`, driverIDNumber, plateNumber)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id int64
+		var logCode, transporter, driver, idNum, plate, checkInAt, status string
+		if err := rows.Scan(&id, &logCode, &transporter, &driver, &idNum, &plate, &checkInAt, &status); err != nil {
+			return nil, err
+		}
+		items = append(items, map[string]any{
+			"id": id, "log_code": logCode, "transporter_name": transporter, "driver_name": driver,
+			"driver_id_number": idNum, "plate_number": plate, "check_in_at": checkInAt, "status": status,
+		})
+	}
+	return items, rows.Err()
 }
 
 func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -1403,19 +1458,44 @@ func (s *Server) handleUpdateTransporter(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
 		return
 	}
+	t.Name = strings.TrimSpace(t.Name)
+	t.Code = strings.ToUpper(strings.TrimSpace(t.Code))
+	t.ContactPerson = strings.TrimSpace(t.ContactPerson)
+	t.Phone = strings.TrimSpace(t.Phone)
+	t.Address = strings.TrimSpace(t.Address)
+	if t.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama transportir wajib diisi."})
+		return
+	}
+	var old Transporter
+	var oldActive int
+	err = s.store.DB().QueryRow(`SELECT id, COALESCE(code,''), name, contact_person, phone, address, is_active FROM transporters WHERE id = ?`, id).
+		Scan(&old.ID, &old.Code, &old.Name, &old.ContactPerson, &old.Phone, &old.Address, &oldActive)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data transportir tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	old.IsActive = oldActive == 1
+	if t.Code == "" {
+		t.Code = old.Code
+	}
 	active := 0
 	if t.IsActive {
 		active = 1
 	}
 	_, err = s.store.DB().Exec(
 		`UPDATE transporters SET code=?, name=?, contact_person=?, phone=?, address=?, is_active=? WHERE id=?`,
-		strings.ToUpper(strings.TrimSpace(t.Code)), strings.TrimSpace(t.Name),
-		strings.TrimSpace(t.ContactPerson), strings.TrimSpace(t.Phone), strings.TrimSpace(t.Address), active, id,
+		t.Code, t.Name, t.ContactPerson, t.Phone, t.Address, active, id,
 	)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Kode transportir mungkin sudah digunakan."})
 		return
 	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_TRANSPORTER", "TRANSPORTER", id, old, t, "Edit data transportir: "+t.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1436,7 +1516,7 @@ func (s *Server) handleDeleteTransporter(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) handleListDrivers(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	rows, err := s.store.DB().Query(`
-		SELECT d.id, d.id_type, d.id_number, d.full_name, d.phone, COALESCE(t.name, '')
+		SELECT d.id, d.id_type, d.id_number, d.full_name, d.phone, COALESCE(t.name, ''), d.transporter_id
 		FROM drivers d LEFT JOIN transporters t ON t.id = d.transporter_id
 		ORDER BY d.full_name ASC LIMIT 500
 	`)
@@ -1449,19 +1529,91 @@ func (s *Server) handleListDrivers(w http.ResponseWriter, r *http.Request, sess 
 	for rows.Next() {
 		var id int64
 		var idType, idNum, name, phone, tName string
-		if err := rows.Scan(&id, &idType, &idNum, &name, &phone, &tName); err != nil {
+		var transporterID sql.NullInt64
+		if err := rows.Scan(&id, &idType, &idNum, &name, &phone, &tName, &transporterID); err != nil {
 			continue
 		}
 		items = append(items, map[string]any{
-			"id": id, "id_type": idType, "id_number": idNum, "full_name": name, "phone": phone, "transporter_name": tName,
+			"id": id, "id_type": idType, "id_number": idNum, "full_name": name, "phone": phone,
+			"transporter_name": tName, "transporter_id": nullableInt(transporterID),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func nullableInt(v sql.NullInt64) any {
+	if v.Valid {
+		return v.Int64
+	}
+	return nil
+}
+
+func (s *Server) handleUpdateDriver(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		IDType        string `json:"id_type"`
+		IDNumber      string `json:"id_number"`
+		FullName      string `json:"full_name"`
+		Phone         string `json:"phone"`
+		TransporterID int64  `json:"transporter_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	req.IDType = strings.TrimSpace(req.IDType)
+	if req.IDType == "" {
+		req.IDType = "KTP"
+	}
+	req.IDNumber = db.NormalizeID(req.IDNumber)
+	req.FullName = strings.TrimSpace(req.FullName)
+	req.Phone = strings.TrimSpace(req.Phone)
+	if req.FullName == "" || req.IDNumber == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Nama supir dan No. KTP/SIM wajib diisi."})
+		return
+	}
+	var oldIDType, oldIDNumber, oldName, oldPhone string
+	var oldTransporter sql.NullInt64
+	err = s.store.DB().QueryRow(`SELECT id_type, id_number, full_name, phone, transporter_id FROM drivers WHERE id = ?`, id).
+		Scan(&oldIDType, &oldIDNumber, &oldName, &oldPhone, &oldTransporter)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data supir tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	var transporterID any = nil
+	if req.TransporterID > 0 {
+		transporterID = req.TransporterID
+	}
+	_, err = s.store.DB().Exec(
+		`UPDATE drivers SET id_type=?, id_number=?, full_name=?, phone=?, transporter_id=? WHERE id=?`,
+		req.IDType, req.IDNumber, req.FullName, req.Phone, transporterID, id,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "NIK / No. Identitas sudah dipakai supir lain."})
+		return
+	}
+	old := map[string]any{
+		"id_type": oldIDType, "id_number": oldIDNumber, "full_name": oldName, "phone": oldPhone,
+		"transporter_id": nullableInt(oldTransporter),
+	}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_DRIVER", "DRIVER", id, old, map[string]any{
+		"id_type": req.IDType, "id_number": req.IDNumber, "full_name": req.FullName, "phone": req.Phone,
+		"transporter_id": transporterID,
+	}, "Edit data supir: "+req.FullName)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleListVehicles(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	rows, err := s.store.DB().Query(`
-		SELECT v.id, v.plate_number, v.vehicle_type, COALESCE(t.name, '')
+		SELECT v.id, v.plate_number, v.vehicle_type, COALESCE(t.name, ''), v.transporter_id
 		FROM vehicles v LEFT JOIN transporters t ON t.id = v.transporter_id
 		ORDER BY v.plate_number ASC LIMIT 500
 	`)
@@ -1474,14 +1626,71 @@ func (s *Server) handleListVehicles(w http.ResponseWriter, r *http.Request, sess
 	for rows.Next() {
 		var id int64
 		var plate, vtype, tName string
-		if err := rows.Scan(&id, &plate, &vtype, &tName); err != nil {
+		var transporterID sql.NullInt64
+		if err := rows.Scan(&id, &plate, &vtype, &tName, &transporterID); err != nil {
 			continue
 		}
 		items = append(items, map[string]any{
 			"id": id, "plate_number": plate, "vehicle_type": vtype, "transporter_name": tName,
+			"transporter_id": nullableInt(transporterID),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleUpdateVehicle(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "ID tidak valid."})
+		return
+	}
+	var req struct {
+		PlateNumber   string `json:"plate_number"`
+		VehicleType   string `json:"vehicle_type"`
+		TransporterID int64  `json:"transporter_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Data tidak valid."})
+		return
+	}
+	req.PlateNumber = db.NormalizePlate(req.PlateNumber)
+	req.VehicleType = strings.TrimSpace(req.VehicleType)
+	if req.VehicleType == "" {
+		req.VehicleType = "Truk"
+	}
+	if req.PlateNumber == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "No. Polisi wajib diisi."})
+		return
+	}
+	var oldPlate, oldType string
+	var oldTransporter sql.NullInt64
+	err = s.store.DB().QueryRow(`SELECT plate_number, vehicle_type, transporter_id FROM vehicles WHERE id = ?`, id).
+		Scan(&oldPlate, &oldType, &oldTransporter)
+	if err == sql.ErrNoRows {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Data kendaraan tidak ditemukan."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	var transporterID any = nil
+	if req.TransporterID > 0 {
+		transporterID = req.TransporterID
+	}
+	_, err = s.store.DB().Exec(
+		`UPDATE vehicles SET plate_number=?, vehicle_type=?, transporter_id=? WHERE id=?`,
+		req.PlateNumber, req.VehicleType, transporterID, id,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "No. Polisi sudah dipakai kendaraan lain."})
+		return
+	}
+	old := map[string]any{"plate_number": oldPlate, "vehicle_type": oldType, "transporter_id": nullableInt(oldTransporter)}
+	s.store.WriteAudit(sess.UserID, sess.Username, "UPDATE_VEHICLE", "VEHICLE", id, old, map[string]any{
+		"plate_number": req.PlateNumber, "vehicle_type": req.VehicleType, "transporter_id": transporterID,
+	}, "Edit data kendaraan: "+req.PlateNumber)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // --- USERS ---

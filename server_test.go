@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io/fs"
 	"mime/multipart"
@@ -621,5 +622,234 @@ func TestAdminDeactivateAndDeleteUser(t *testing.T) {
 	rr = doJSON(t, h, "DELETE", adminPath, nil, loginAs(t, h, "operator", "operator123"))
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("operator should not delete users, got %d", rr.Code)
+	}
+}
+
+func TestDuplicateCheckInWarning(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	opCookie := loginAs(t, h, "operator", "operator123")
+
+	// Seeded LOG-DEMO-001 is INSIDE: NIK 3275011203880001, plate B9123UYT.
+	sameNIK := map[string]any{
+		"transporter_name": "PT Sinar Logistik Nusantara",
+		"driver_name":      "Hendra Gunawan",
+		"driver_id_number": "3275011203880001",
+		"plate_number":     "B1234ZZZ",
+		"action":           "ALLOW",
+	}
+	rr := doJSON(t, h, "POST", "/api/logs/checkin", sameNIK, opCookie)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate warning for same NIK, got %d %s", rr.Code, rr.Body.String())
+	}
+	var dup struct {
+		Duplicate  bool             `json:"duplicate"`
+		Duplicates []map[string]any `json:"duplicates"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &dup)
+	if !dup.Duplicate || len(dup.Duplicates) != 1 || dup.Duplicates[0]["log_code"] != "LOG-DEMO-001" {
+		t.Fatalf("unexpected duplicate payload: %+v", dup)
+	}
+	var count int
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE plate_number = 'B1234ZZZ'`).Scan(&count)
+	if count != 0 {
+		t.Fatalf("duplicate check-in must not insert a log without confirmation, got %d", count)
+	}
+
+	// Same plate with a different NIK also triggers the warning.
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name": "PT Lain",
+		"driver_name":      "Supir Lain",
+		"driver_id_number": "9999000011112222",
+		"plate_number":     "b 9123 uyt",
+		"action":           "ALLOW",
+	}, opCookie)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate warning for same plate, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Different NIK and plate is allowed without warning.
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name": "PT Baru",
+		"driver_name":      "Supir Baru",
+		"driver_id_number": "8888000011112222",
+		"plate_number":     "B5555NEW",
+		"action":           "ALLOW",
+	}, opCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for distinct check-in, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Choosing to continue (confirm_duplicate=true) creates the log and records an audit row.
+	sameNIK["confirm_duplicate"] = true
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", sameNIK, opCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 after confirming duplicate, got %d %s", rr.Code, rr.Body.String())
+	}
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM access_logs WHERE driver_id_number = '3275011203880001' AND status = 'INSIDE'`).Scan(&count)
+	if count != 2 {
+		t.Fatalf("expected 2 active logs for confirmed duplicate, got %d", count)
+	}
+	_ = store.DB().QueryRow(`SELECT COUNT(*) FROM audit_trails WHERE action = 'CHECKIN_DUPLICATE_CONFIRMED'`).Scan(&count)
+	if count != 1 {
+		t.Fatalf("expected CHECKIN_DUPLICATE_CONFIRMED audit row, got %d", count)
+	}
+
+	// DENY records a rejected attempt and is not blocked by the duplicate warning.
+	rr = doJSON(t, h, "POST", "/api/logs/checkin", map[string]any{
+		"transporter_name": "PT Sinar Logistik Nusantara",
+		"driver_name":      "Hendra Gunawan",
+		"driver_id_number": "3275011203880001",
+		"plate_number":     "B6666DENY",
+		"action":           "DENY",
+	}, opCookie)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for DENY action, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestAdminMasterDataEditWithAudit(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+	opCookie := loginAs(t, h, "operator", "operator123")
+
+	// Read transportir list for relation checks.
+	rr := doJSON(t, h, "GET", "/api/transporters", nil, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list transporters failed: %d", rr.Code)
+	}
+	var trList struct {
+		Items []api.Transporter `json:"items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &trList)
+	if len(trList.Items) < 2 {
+		t.Fatalf("expected seeded transporters, got %d", len(trList.Items))
+	}
+	trID := trList.Items[0].ID
+
+	// Transportir: operator forbidden, admin can edit and audit is recorded.
+	trPath := "/api/transporters/" + strconv.FormatInt(trID, 10)
+	rr = doJSON(t, h, "PUT", trPath, map[string]any{
+		"code": trList.Items[0].Code, "name": "Nama Diubah Operator", "is_active": true,
+	}, opCookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("operator should not edit transporters, got %d", rr.Code)
+	}
+	rr = doJSON(t, h, "PUT", trPath, map[string]any{
+		"code": trList.Items[0].Code, "name": "PT Sinar Logistik Nusantara (Disesuaikan)",
+		"contact_person": "Budi Santoso", "phone": "081200009999", "address": "Jl. Baru No. 1", "is_active": true,
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin update transporter failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var trName, trPhone string
+	_ = store.DB().QueryRow(`SELECT name, phone FROM transporters WHERE id = ?`, trID).Scan(&trName, &trPhone)
+	if trName != "PT Sinar Logistik Nusantara (Disesuaikan)" || trPhone != "081200009999" {
+		t.Fatalf("transporter not updated: name=%q phone=%q", trName, trPhone)
+	}
+
+	// Drivers: operator forbidden, admin can adjust and audit is recorded.
+	rr = doJSON(t, h, "GET", "/api/drivers", nil, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list drivers failed: %d", rr.Code)
+	}
+	var drList struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &drList)
+	if len(drList.Items) < 2 {
+		t.Fatalf("expected seeded drivers, got %d", len(drList.Items))
+	}
+	if _, ok := drList.Items[0]["transporter_id"]; !ok {
+		t.Fatalf("driver payload should include transporter_id")
+	}
+	driverID := int64(drList.Items[0]["id"].(float64))
+	drPath := "/api/drivers/" + strconv.FormatInt(driverID, 10)
+	rr = doJSON(t, h, "PUT", drPath, map[string]any{
+		"full_name": "Diubah Operator", "id_type": "KTP", "id_number": "1111222233334444", "transporter_id": trID,
+	}, opCookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("operator should not edit drivers, got %d", rr.Code)
+	}
+	rr = doJSON(t, h, "PUT", drPath, map[string]any{
+		"full_name": "Hendra Gunawan Disesuaikan", "id_type": "SIM", "id_number": "3275011203880001",
+		"phone": "081277778888", "transporter_id": trID,
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin update driver failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var drName, drType string
+	var drTr sql.NullInt64
+	_ = store.DB().QueryRow(`SELECT full_name, id_type, transporter_id FROM drivers WHERE id = ?`, driverID).Scan(&drName, &drType, &drTr)
+	if drName != "Hendra Gunawan Disesuaikan" || drType != "SIM" || !drTr.Valid || drTr.Int64 != trID {
+		t.Fatalf("driver not updated: name=%q type=%q transporter=%v", drName, drType, drTr)
+	}
+	// Duplicate NIK for another driver is rejected.
+	rr = doJSON(t, h, "PUT", drPath, map[string]any{
+		"full_name": "Hendra", "id_type": "KTP", "id_number": "3578020504900002", "transporter_id": trID,
+	}, adminCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate driver NIK, got %d", rr.Code)
+	}
+
+	// Vehicles: operator forbidden, admin can adjust and audit is recorded.
+	rr = doJSON(t, h, "GET", "/api/vehicles", nil, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list vehicles failed: %d", rr.Code)
+	}
+	var vhList struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &vhList)
+	if len(vhList.Items) < 2 {
+		t.Fatalf("expected seeded vehicles, got %d", len(vhList.Items))
+	}
+	var vehicleID int64
+	var oldPlate string
+	for _, v := range vhList.Items {
+		if v["plate_number"] == "B9900XYZ" {
+			vehicleID = int64(v["id"].(float64))
+			oldPlate = "B9900XYZ"
+		}
+	}
+	if vehicleID == 0 {
+		t.Fatalf("seeded vehicle B9900XYZ missing")
+	}
+	_ = oldPlate
+	vhPath := "/api/vehicles/" + strconv.FormatInt(vehicleID, 10)
+	rr = doJSON(t, h, "PUT", vhPath, map[string]any{
+		"plate_number": "B7777NEW", "vehicle_type": "Pickup", "transporter_id": trID,
+	}, opCookie)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("operator should not edit vehicles, got %d", rr.Code)
+	}
+	rr = doJSON(t, h, "PUT", vhPath, map[string]any{
+		"plate_number": "B 7777 NEW", "vehicle_type": "Pickup", "transporter_id": trID,
+	}, adminCookie)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin update vehicle failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var vhPlate, vhType string
+	_ = store.DB().QueryRow(`SELECT plate_number, vehicle_type FROM vehicles WHERE id = ?`, vehicleID).Scan(&vhPlate, &vhType)
+	if vhPlate != "B7777NEW" || vhType != "Pickup" {
+		t.Fatalf("vehicle not updated: plate=%q type=%q", vhPlate, vhType)
+	}
+	rr = doJSON(t, h, "PUT", vhPath, map[string]any{
+		"plate_number": "B9123UYT", "vehicle_type": "Truk", "transporter_id": trID,
+	}, adminCookie)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate plate, got %d", rr.Code)
+	}
+
+	// Audit trail records all master data edits with old and new values.
+	for _, action := range []string{"UPDATE_TRANSPORTER", "UPDATE_DRIVER", "UPDATE_VEHICLE"} {
+		var auditCount int
+		var oldVal, newVal string
+		err := store.DB().QueryRow(`SELECT COUNT(*), COALESCE(MAX(old_value), ''), COALESCE(MAX(new_value), '') FROM audit_trails WHERE action = ?`, action).Scan(&auditCount, &oldVal, &newVal)
+		if err != nil {
+			t.Fatalf("read audit %s: %v", action, err)
+		}
+		if auditCount < 1 || oldVal == "" || newVal == "" {
+			t.Fatalf("expected audit %s with old/new values, got count=%d old=%q new=%q", action, auditCount, oldVal, newVal)
+		}
 	}
 }

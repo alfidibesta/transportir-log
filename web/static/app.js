@@ -16,6 +16,7 @@
     auditItems: [],
     blockMatches: [],
     pendingCheckInPayload: null,
+    pendingDuplicateRetry: null,
     pager: {
       inside: { page: 1, size: 10 },
       logs: { page: 1, size: 25 },
@@ -413,6 +414,56 @@
 
   function closeBlockAlertModal() {
     $("modal-block-alert").classList.add("hidden");
+  }
+
+  function showDuplicateModal(duplicates, retry) {
+    state.pendingDuplicateRetry = retry;
+    $("duplicate-details").innerHTML = duplicates.map((d) => `
+      <div class="block-match-card" style="margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong>${esc(d.driver_name)}</strong>
+          ${statusBadge(d.status)}
+        </div>
+        <div style="font-size:13px;">
+          <div><strong>No. Polisi:</strong> ${esc(d.plate_number)} &bull; <strong>NIK:</strong> ${esc(d.driver_id_number)}</div>
+          <div><strong>Transportir:</strong> ${esc(d.transporter_name)}</div>
+          <div><strong>Kode Log:</strong> ${esc(d.log_code)} &bull; <strong>Masuk:</strong> ${esc(d.check_in_at)} (${formatDuration(d.check_in_at)})</div>
+        </div>
+      </div>
+    `).join("");
+    $("modal-duplicate").classList.remove("hidden");
+  }
+
+  function closeDuplicateModal() {
+    $("modal-duplicate").classList.add("hidden");
+    state.pendingDuplicateRetry = null;
+  }
+
+  async function finishCheckInSuccess(res, successMsg) {
+    toast(successMsg ? `${successMsg} (${res.log_code})` : `Check-In berhasil (${res.log_code})`, "success");
+    state.pendingDuplicateRetry = null;
+    closeDuplicateModal();
+    closeBlockAlertModal();
+    resetCheckInForm();
+    await loadMasterCaches();
+    await loadQuickInside();
+    await loadDashboard();
+  }
+
+  async function sendCheckIn(baseBody, confirmDuplicate = false, successMsg = "") {
+    try {
+      const res = await api("/api/logs/checkin", {
+        method: "POST",
+        body: JSON.stringify({ ...baseBody, confirm_duplicate: confirmDuplicate }),
+      });
+      await finishCheckInSuccess(res, successMsg);
+    } catch (err) {
+      if (err.status === 409 && err.data?.duplicate) {
+        showDuplicateModal(err.data.duplicates || [], () => sendCheckIn(baseBody, true, successMsg));
+      } else {
+        toast(err.message, "error");
+      }
+    }
   }
 
   function renderQuickInside() {
@@ -862,6 +913,117 @@
   }
 
   // --- MASTER DATA ---
+  function transporterOptions(selectedId) {
+    const selected = selectedId == null ? "" : String(selectedId);
+    return `<option value="">- Tanpa transportir -</option>` + (state.transporters || []).map((t) =>
+      `<option value="${t.id}" ${String(t.id) === selected ? "selected" : ""}>${esc(t.name)}</option>`
+    ).join("");
+  }
+
+  function openTransporterEditModal(t) {
+    openModal(`Edit Transportir ${t.code || ""}`, `
+      <form id="form-tr-edit" class="form-stack">
+        <div class="field"><label>Kode</label><input name="code" class="uppercase" value="${esc(t.code || "")}" /></div>
+        <div class="field"><label>Nama Perusahaan *</label><input name="name" required value="${esc(t.name || "")}" /></div>
+        <div class="field"><label>Contact Person</label><input name="contact_person" value="${esc(t.contact_person || "")}" /></div>
+        <div class="field"><label>No. Telepon</label><input name="phone" value="${esc(t.phone || "")}" /></div>
+        <div class="field"><label>Alamat</label><textarea name="address" rows="2">${esc(t.address || "")}</textarea></div>
+        <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" name="is_active" ${t.is_active ? "checked" : ""} /> Transportir Aktif</label>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+        </div>
+      </form>
+    `);
+    $("form-tr-edit").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api(`/api/transporters/${t.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            code: fd.get("code"),
+            name: fd.get("name"),
+            contact_person: fd.get("contact_person"),
+            phone: fd.get("phone"),
+            address: fd.get("address"),
+            is_active: fd.get("is_active") === "on",
+          }),
+        });
+        toast("Data transportir berhasil diperbarui.", "success");
+        closeModal();
+        loadMasterTab("transporters");
+      } catch (err) { toast(err.message, "error"); }
+    });
+  }
+
+  function openDriverEditModal(d) {
+    openModal("Edit Data Supir", `
+      <form id="form-dr-edit" class="form-stack">
+        <div class="field"><label>Nama Lengkap *</label><input name="full_name" required value="${esc(d.full_name || "")}" /></div>
+        <div class="field"><label>Tipe Identitas</label><select name="id_type">${["KTP", "SIM", "Paspor", "Lainnya"].map((x) => `<option value="${x}" ${d.id_type === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+        <div class="field"><label>No. KTP / SIM (NIK) *</label><input name="id_number" required value="${esc(d.id_number || "")}" /></div>
+        <div class="field"><label>No. HP</label><input name="phone" value="${esc(d.phone || "")}" /></div>
+        <div class="field"><label>Transportir</label><select name="transporter_id">${transporterOptions(d.transporter_id)}</select></div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+        </div>
+      </form>
+    `);
+    $("form-dr-edit").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api(`/api/drivers/${d.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            full_name: fd.get("full_name"),
+            id_type: fd.get("id_type"),
+            id_number: fd.get("id_number"),
+            phone: fd.get("phone"),
+            transporter_id: Number(fd.get("transporter_id") || 0),
+          }),
+        });
+        toast("Data supir berhasil diperbarui.", "success");
+        closeModal();
+        loadMasterTab("drivers");
+      } catch (err) { toast(err.message, "error"); }
+    });
+  }
+
+  function openVehicleEditModal(v) {
+    const types = ["Truk", "Wingbox", "CDD Box", "CDE", "Trailer 40ft", "Pickup", "Lainnya"];
+    openModal("Edit Data Kendaraan", `
+      <form id="form-vh-edit" class="form-stack">
+        <div class="field"><label>No. Polisi *</label><input name="plate_number" class="uppercase" required value="${esc(v.plate_number || "")}" /></div>
+        <div class="field"><label>Jenis Kendaraan</label><select name="vehicle_type">${types.map((x) => `<option value="${x}" ${v.vehicle_type === x ? "selected" : ""}>${x}</option>`).join("")}${v.vehicle_type && !types.includes(v.vehicle_type) ? `<option value="${esc(v.vehicle_type)}" selected>${esc(v.vehicle_type)}</option>` : ""}</select></div>
+        <div class="field"><label>Transportir</label><select name="transporter_id">${transporterOptions(v.transporter_id)}</select></div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('btn-close-modal-form').click()">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Perubahan</button>
+        </div>
+      </form>
+    `);
+    $("form-vh-edit").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api(`/api/vehicles/${v.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            plate_number: fd.get("plate_number"),
+            vehicle_type: fd.get("vehicle_type"),
+            transporter_id: Number(fd.get("transporter_id") || 0),
+          }),
+        });
+        toast("Data kendaraan berhasil diperbarui.", "success");
+        closeModal();
+        loadMasterTab("vehicles");
+      } catch (err) { toast(err.message, "error"); }
+    });
+  }
+
   function renderMasterTab(tab) {
     const q = ($("master-q")?.value || "").trim().toLowerCase();
     const isAdmin = state.user.role === "ADMIN";
@@ -888,7 +1050,7 @@
                 <td><strong>${esc(t.name)}</strong></td>
                 <td>${esc(t.contact_person || "-")}<br/><span class="muted">${esc(t.phone || "")}</span></td>
                 <td>${esc(t.address || "-")}</td>
-                ${isAdmin ? `<td><button class="btn btn-outline btn-sm btn-del-tr" data-id="${t.id}" data-name="${esc(t.name)}">Hapus</button></td>` : ""}
+                ${isAdmin ? `<td><div style="display:flex;gap:6px;"><button class="btn btn-outline btn-sm btn-edit-tr" data-id="${t.id}">Edit</button><button class="btn btn-danger btn-sm btn-del-tr" data-id="${t.id}" data-name="${esc(t.name)}">Hapus</button></div></td>` : ""}
               </tr>
             `).join("")}
           </tbody>
@@ -897,6 +1059,12 @@
       renderPager("transporters-pager", "transporters", info, () => renderMasterTab("transporters"));
 
       if (isAdmin) {
+        $("transporters-table").querySelectorAll(".btn-edit-tr").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const t = (state.transporters || []).find((x) => String(x.id) === btn.dataset.id);
+            if (t) openTransporterEditModal(t);
+          });
+        });
         $("transporters-table").querySelectorAll(".btn-del-tr").forEach((btn) => {
           btn.addEventListener("click", async () => {
             if (!confirm(`Hapus transportir "${btn.dataset.name}"?`)) return;
@@ -919,11 +1087,19 @@
       const info = paginateSlice(items, "drivers");
       $("drivers-table").innerHTML = items.length ? `
         <table>
-          <thead><tr><th>Nama Lengkap</th><th>Tipe &amp; No. ID</th><th>No. HP</th><th>Transportir</th></tr></thead>
-          <tbody>${info.rows.map((d) => `<tr><td><strong>${esc(d.full_name)}</strong></td><td>${esc(d.id_type)}: ${esc(d.id_number)}</td><td>${esc(d.phone || "-")}</td><td>${esc(d.transporter_name || "-")}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>Nama Lengkap</th><th>Tipe &amp; No. ID</th><th>No. HP</th><th>Transportir</th>${isAdmin ? "<th>Aksi</th>" : ""}</tr></thead>
+          <tbody>${info.rows.map((d) => `<tr><td><strong>${esc(d.full_name)}</strong></td><td>${esc(d.id_type)}: ${esc(d.id_number)}</td><td>${esc(d.phone || "-")}</td><td>${esc(d.transporter_name || "-")}</td>${isAdmin ? `<td><button class="btn btn-outline btn-sm btn-edit-dr" data-id="${d.id}">Edit</button></td>` : ""}</tr>`).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">${q ? "Tidak ada supir cocok dengan pencarian." : "Belum ada data supir."}</div>`;
       renderPager("drivers-pager", "drivers", info, () => renderMasterTab("drivers"));
+      if (isAdmin) {
+        $("drivers-table").querySelectorAll(".btn-edit-dr").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const d = (state.drivers || []).find((x) => String(x.id) === btn.dataset.id);
+            if (d) openDriverEditModal(d);
+          });
+        });
+      }
     } else if (tab === "vehicles") {
       const items = (state.vehicles || []).filter((v) => {
         if (!q) return true;
@@ -936,11 +1112,19 @@
       const info = paginateSlice(items, "vehicles");
       $("vehicles-table").innerHTML = items.length ? `
         <table>
-          <thead><tr><th>No. Polisi</th><th>Jenis Armada</th><th>Transportir</th></tr></thead>
-          <tbody>${info.rows.map((v) => `<tr><td><strong>${esc(v.plate_number)}</strong></td><td>${esc(v.vehicle_type)}</td><td>${esc(v.transporter_name || "-")}</td></tr>`).join("")}</tbody>
+          <thead><tr><th>No. Polisi</th><th>Jenis Armada</th><th>Transportir</th>${isAdmin ? "<th>Aksi</th>" : ""}</tr></thead>
+          <tbody>${info.rows.map((v) => `<tr><td><strong>${esc(v.plate_number)}</strong></td><td>${esc(v.vehicle_type)}</td><td>${esc(v.transporter_name || "-")}</td>${isAdmin ? `<td><button class="btn btn-outline btn-sm btn-edit-vh" data-id="${v.id}">Edit</button></td>` : ""}</tr>`).join("")}</tbody>
         </table>
       ` : `<div class="empty-state">${q ? "Tidak ada kendaraan cocok dengan pencarian." : "Belum ada data kendaraan."}</div>`;
       renderPager("vehicles-pager", "vehicles", info, () => renderMasterTab("vehicles"));
+      if (isAdmin) {
+        $("vehicles-table").querySelectorAll(".btn-edit-vh").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const v = (state.vehicles || []).find((x) => String(x.id) === btn.dataset.id);
+            if (v) openVehicleEditModal(v);
+          });
+        });
+      }
     } else if (tab === "users") {
       const items = (state.masterUsers || []).filter((u) => {
         if (!q) return true;
@@ -1015,11 +1199,13 @@
       const data = await api("/api/transporters");
       state.transporters = data.items || [];
     } else if (tab === "drivers") {
-      const data = await api("/api/drivers");
+      const [data, tr] = await Promise.all([api("/api/drivers"), api("/api/transporters")]);
       state.drivers = data.items || [];
+      state.transporters = tr.items || [];
     } else if (tab === "vehicles") {
-      const data = await api("/api/vehicles");
+      const [data, tr] = await Promise.all([api("/api/vehicles"), api("/api/transporters")]);
       state.vehicles = data.items || [];
+      state.transporters = tr.items || [];
     } else if (tab === "users") {
       const data = await api("/api/users");
       state.masterUsers = data.items || [];
@@ -1225,15 +1411,7 @@
         openBlockAlertModal(check.matches, payload);
         return;
       }
-      const res = await api("/api/logs/checkin", {
-        method: "POST",
-        body: JSON.stringify({ ...payload, action: "ALLOW" }),
-      });
-      toast(`Check-In berhasil (${res.log_code})`, "success");
-      resetCheckInForm();
-      await loadMasterCaches();
-      await loadQuickInside();
-      await loadDashboard();
+      await sendCheckIn({ ...payload, action: "ALLOW" });
     } catch (err) {
       if (err.status === 409 && err.data?.matches) {
         openBlockAlertModal(err.data.matches, payload);
@@ -1241,6 +1419,13 @@
         toast(err.message, "error");
       }
     }
+  });
+
+  $("btn-cancel-duplicate").addEventListener("click", closeDuplicateModal);
+  $("btn-confirm-duplicate").addEventListener("click", () => {
+    const retry = state.pendingDuplicateRetry;
+    closeDuplicateModal();
+    if (retry) retry();
   });
 
   $("btn-cancel-block-modal").addEventListener("click", closeBlockAlertModal);
@@ -1273,26 +1458,15 @@
   $("btn-confirm-override").addEventListener("click", async () => {
     const p = state.pendingCheckInPayload;
     if (!p) return;
-    try {
-      const res = await api("/api/logs/checkin", {
-        method: "POST",
-        body: JSON.stringify({
-          ...p,
-          action: "OVERRIDE",
-          matched_blocklist_id: state.blockMatches[0]?.id || 0,
-          override_username: $("ov-user").value.trim(),
-          override_password: $("ov-pass").value,
-          override_reason: $("ov-reason").value.trim(),
-        }),
-      });
-      toast(`Override Admin disetujui & tercatat (${res.log_code})`, "success");
-      closeBlockAlertModal();
-      resetCheckInForm();
-      await loadQuickInside();
-      await loadDashboard();
-    } catch (err) {
-      toast(err.message, "error");
-    }
+    const baseBody = {
+      ...p,
+      action: "OVERRIDE",
+      matched_blocklist_id: state.blockMatches[0]?.id || 0,
+      override_username: $("ov-user").value.trim(),
+      override_password: $("ov-pass").value,
+      override_reason: $("ov-reason").value.trim(),
+    };
+    await sendCheckIn(baseBody, false, "Override Admin disetujui & tercatat");
   });
 
   $("btn-refresh-inside").addEventListener("click", () => loadInside());

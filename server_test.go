@@ -421,6 +421,77 @@ func TestBlocklistNormalizationAndCSVDuplicateSkip(t *testing.T) {
 	}
 }
 
+func TestManualBlocklistDuplicateRejected(t *testing.T) {
+	h, store, _, _ := setupTestServer(t)
+	adminCookie := loginAs(t, h, "admin", "admin123")
+
+	create := func(body map[string]any) *httptest.ResponseRecorder {
+		return doJSON(t, h, "POST", "/api/blocklist", body, adminCookie)
+	}
+	first := map[string]any{
+		"full_name":    "Manual Duplikat",
+		"id_number":    "3201.8800.0002-22",
+		"plate_number": "B 8800-XYZ",
+		"category":     "Pelanggaran K3",
+		"reason":       "Uji duplikat manual",
+		"block_type":   "PERMANENT",
+	}
+	if rr := create(first); rr.Code != http.StatusCreated {
+		t.Fatalf("first create failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Same NIK with different separators must be rejected.
+	rr := create(map[string]any{
+		"full_name":    "Manual Duplikat",
+		"id_number":    "3201 8800 0002 22",
+		"category":     "Pelanggaran K3",
+		"reason":       "Duplikat NIK",
+		"block_type":   "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate NIK create: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+
+	// Same plate with different formatting must be rejected.
+	rr = create(map[string]any{
+		"full_name":    "Nama Lain",
+		"plate_number": "b8800xyz",
+		"category":     "Pelanggaran K3",
+		"reason":       "Duplikat plat",
+		"block_type":   "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate plate create: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+
+	var count int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM blocklist WHERE id_number = ?`, "32018800000222").Scan(&count); err != nil {
+		t.Fatalf("count blocklist: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 stored row, got %d", count)
+	}
+
+	// Name + category fallback duplicate when no ID and no plate.
+	if rr := create(map[string]any{
+		"full_name":  "Tanpa Identitas",
+		"category":   "Lainnya",
+		"reason":     "Uji nama",
+		"block_type": "PERMANENT",
+	}); rr.Code != http.StatusCreated {
+		t.Fatalf("first name-only create failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = create(map[string]any{
+		"full_name":  "  tanpa identitas ",
+		"category":   "lainnya",
+		"reason":     "Uji nama duplikat",
+		"block_type": "PERMANENT",
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("duplicate name create: got %d %s, want 409", rr.Code, rr.Body.String())
+	}
+}
+
 func TestForcedPasswordChangeOnFirstLogin(t *testing.T) {
 	h, store, _, _ := setupTestServer(t)
 
